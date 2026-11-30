@@ -145,4 +145,23 @@ describe('validateEnv', () => {
       ),
     ).toThrow(/JWT_ACCESS_SECRET and JWT_REFRESH_SECRET must be distinct secrets/);
   });
+
+  it('derives COOKIE_SAMESITE from NODE_ENV, honours overrides, and normalises COOKIE_DOMAIN', () => {
+    expect(validateEnv(buildValidEnv({ NODE_ENV: 'production' })).COOKIE_SAMESITE).toBe('none');
+    expect(validateEnv(buildValidEnv({ NODE_ENV: 'development' })).COOKIE_SAMESITE).toBe('lax');
+    expect(validateEnv(buildValidEnv({ NODE_ENV: 'test' })).COOKIE_SAMESITE).toBe('lax');
+    expect(
+      validateEnv(buildValidEnv({ NODE_ENV: 'production', COOKIE_SAMESITE: 'strict' })).COOKIE_SAMESITE,
+    ).toBe('strict');
+    expect(() =>
+      validateEnv(buildValidEnv({ NODE_ENV: 'development', COOKIE_SAMESITE: 'none' })),
+    ).toThrow(/COOKIE_SAMESITE/);
+    expect(() => validateEnv(buildValidEnv({ COOKIE_SAMESITE: 'bogus' }))).toThrow(/COOKIE_SAMESITE/);
+
+    expect(validateEnv(buildValidEnv()).COOKIE_DOMAIN).toBeUndefined();
+    expect(validateEnv(buildValidEnv({ COOKIE_DOMAIN: '' })).COOKIE_DOMAIN).toBeUndefined();
+    expect(validateEnv(buildValidEnv({ COOKIE_DOMAIN: ' .example.com ' })).COOKIE_DOMAIN).toBe(
+      '.example.com',
+    );
+  });
 });

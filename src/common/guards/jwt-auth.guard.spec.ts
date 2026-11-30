@@ -7,12 +7,16 @@ import type { EnvConfig } from '../../config/env.validation.js';
 import type { AuthenticatedRequest } from '../interfaces/authenticated-request.interface.js';
 import { JwtAuthGuard } from './jwt-auth.guard.js';
 
-function buildExecutionContext(authHeader?: string): {
+function buildExecutionContext(
+  authHeader?: string,
+  cookies?: Record<string, string>,
+): {
   context: ExecutionContext;
   request: AuthenticatedRequest;
 } {
   const request = {
     headers: authHeader !== undefined ? { authorization: authHeader } : {},
+    cookies,
   } as unknown as AuthenticatedRequest;
 
   const context = {
@@ -106,6 +110,33 @@ describe('JwtAuthGuard', () => {
     );
     await expect(
       guard.canActivate(buildExecutionContext(`Bearer ${refreshTypeToken}`).context),
+    ).rejects.toThrow(UnauthorizedException);
+  });
+
+  it('falls back to the kmq_access cookie, but Bearer header takes precedence and API keys never fall back', async () => {
+    const mint = (sid: string): Promise<string> =>
+      jwtService.signAsync(
+        { sub: randomUUID(), email: 'cookie@kestrelmq.io', sid, jti: randomUUID(), type: 'access' },
+        { secret: accessSecret, expiresIn: 900 },
+      );
+    const cookieToken = await mint('cookie-sid');
+    const headerToken = await mint('header-sid');
+
+    const cookieOnly = buildExecutionContext(undefined, { kmq_access: cookieToken });
+    await expect(guard.canActivate(cookieOnly.context)).resolves.toBe(true);
+    expect(cookieOnly.request.user?.sessionId).toBe('cookie-sid');
+
+    const both = buildExecutionContext(`Bearer ${headerToken}`, { kmq_access: cookieToken });
+    await expect(guard.canActivate(both.context)).resolves.toBe(true);
+    expect(both.request.user?.sessionId).toBe('header-sid');
+
+    const apiKey = `kmq_live_${randomBytes(24).toString('hex')}`;
+    await expect(
+      guard.canActivate(buildExecutionContext(`Bearer ${apiKey}`, { kmq_access: cookieToken }).context),
+    ).rejects.toThrow(UnauthorizedException);
+
+    await expect(
+      guard.canActivate(buildExecutionContext(undefined, { kmq_access: 'garbage' }).context),
     ).rejects.toThrow(UnauthorizedException);
   });
 });

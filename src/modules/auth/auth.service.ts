@@ -18,6 +18,7 @@ import type {
   JwtAccessPayload,
   JwtRefreshPayload,
   PublicUserProfile,
+  SessionStatus,
 } from './interfaces/jwt-payload.interface.js';
 
 /**
@@ -223,6 +224,62 @@ export class AuthService {
   async logout(sessionId: string): Promise<void> {
     const familyKey = `${AuthService.REFRESH_FAMILY_KEY_PREFIX}${sessionId}`;
     await this.#redisService.del(familyKey);
+  }
+
+  /**
+   * Resolves the session family from whichever token the client presented (signature verified,
+   * expiry ignored so expired browsers sessions can still log out) and revokes it.
+   */
+  async revokeByToken(tokens: {
+    readonly refreshToken?: string | undefined;
+    readonly accessToken?: string | undefined;
+  }): Promise<boolean> {
+    const candidates: ReadonlyArray<readonly [string | undefined, string]> = [
+      [tokens.refreshToken, this.#refreshSecret],
+      [tokens.accessToken, this.#accessSecret],
+    ];
+    for (const [token, secret] of candidates) {
+      if (!token) continue;
+      try {
+        const payload = await this.#jwtService.verifyAsync<{ sid?: unknown }>(token.trim(), {
+          secret,
+          ignoreExpiration: true,
+        });
+        if (typeof payload.sid === 'string' && payload.sid.length > 0) {
+          await this.logout(payload.sid);
+          return true;
+        }
+      } catch {
+        continue;
+      }
+    }
+    return false;
+  }
+
+  /** Cookie-based session probe: never throws for invalid/expired tokens. */
+  async getSession(rawAccessToken: string | undefined): Promise<SessionStatus> {
+    if (!rawAccessToken) {
+      return { authenticated: false };
+    }
+    let payload: JwtAccessPayload;
+    try {
+      payload = await this.#jwtService.verifyAsync<JwtAccessPayload>(rawAccessToken, {
+        secret: this.#accessSecret,
+      });
+    } catch {
+      return { authenticated: false };
+    }
+    if (payload.type !== 'access' || typeof payload.sub !== 'string' || payload.sub.length === 0) {
+      return { authenticated: false };
+    }
+    const user = await this.#prismaService.user.findUnique({
+      where: { id: payload.sub },
+      select: { id: true, email: true, fullName: true },
+    });
+    if (!user) {
+      return { authenticated: false };
+    }
+    return { authenticated: true, user: { id: user.id, email: user.email, name: user.fullName } };
   }
 
   async #issueInitialSession(user: PublicUserProfile): Promise<AuthTokenResponse> {

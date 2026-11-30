@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
+import cookieParser from 'cookie-parser';
 import { AppModule } from './app.module.js';
 import { setupSwagger } from './common/swagger/swagger.config.js';
 import type { EnvConfig } from './config/env.validation.js';
@@ -27,6 +28,8 @@ async function bootstrap(): Promise<void> {
       'Authorization',
       'Idempotency-Key',
       'X-Request-Id',
+      'X-Workspace-Id',
+      'X-API-Key',
     ],
     exposedHeaders: [
       'X-RateLimit-Limit',
@@ -37,6 +40,7 @@ async function bootstrap(): Promise<void> {
     ],
   });
 
+  app.use(cookieParser());
   app.enableShutdownHooks();
   app.setGlobalPrefix('v1', { exclude: [MCP_HTTP_PATH] });
   setupSwagger(app);

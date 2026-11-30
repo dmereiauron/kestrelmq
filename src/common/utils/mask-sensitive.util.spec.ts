@@ -28,6 +28,8 @@ describe('maskSensitiveData & maskSensitiveJsonString', () => {
       'private_key',
       'authorization',
       'Authorization',
+      'cookie',
+      'Set-Cookie',
     ]) {
       expect(isSensitiveKey(key)).toBe(true);
     }

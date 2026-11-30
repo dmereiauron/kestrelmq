@@ -10,6 +10,7 @@ import { Reflector } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
 import type { EnvConfig } from '../../config/env.validation.js';
 import type { JwtAccessPayload } from '../../modules/auth/interfaces/jwt-payload.interface.js';
+import { ACCESS_COOKIE_NAME, readCookie } from '../auth/cookies.js';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator.js';
 import type { AuthenticatedRequest } from '../interfaces/authenticated-request.interface.js';
 
@@ -49,14 +50,20 @@ export class JwtAuthGuard implements CanActivate {
     const request = context.switchToHttp().getRequest<AuthenticatedRequest>();
     const authHeader = request.headers.authorization;
 
-    if (typeof authHeader !== 'string') {
-      throw new UnauthorizedException('Missing Authorization Bearer token');
+    let token: string | undefined;
+    if (typeof authHeader === 'string') {
+      token = BEARER_PATTERN.exec(authHeader.trim())?.[1];
+      if (!token) {
+        throw new UnauthorizedException('Invalid Authorization Bearer token');
+      }
+    } else {
+      token = readCookie(request, ACCESS_COOKIE_NAME);
+      if (!token) {
+        throw new UnauthorizedException('Missing Authorization Bearer token');
+      }
     }
 
-    const match = BEARER_PATTERN.exec(authHeader.trim());
-    const token = match?.[1];
-
-    if (!token || token.startsWith('kmq_live_')) {
+    if (token.startsWith('kmq_live_')) {
       throw new UnauthorizedException('Invalid Authorization Bearer token');
     }
 

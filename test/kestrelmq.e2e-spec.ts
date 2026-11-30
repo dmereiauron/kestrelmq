@@ -338,6 +338,150 @@ describe('KestrelMQ End-to-End Integration Suite (Testcontainers)', () => {
     expect(jsonLogicMatches[0]?.resolvedTarget).toBe(outboundUrl);
   });
 
+  it('Flow 1b: HttpOnly cookie auth -> login cookies -> GET /auth/session -> cookie-authenticated request -> refresh rotation -> logout clears cookies', async () => {
+    const TRUSTED_ORIGIN = 'http://localhost:3001';
+    interface SessionBody {
+      readonly authenticated: boolean;
+      readonly user?: { readonly id: string; readonly email: string; readonly name: string };
+    }
+    const parseSetCookies = (headers: Headers): Map<string, { value: string; attrs: string }> => {
+      const jar = new Map<string, { value: string; attrs: string }>();
+      for (const raw of headers.getSetCookie()) {
+        const [pair = '', ...attrs] = raw.split(';');
+        const eq = pair.indexOf('=');
+        jar.set(pair.slice(0, eq), { value: pair.slice(eq + 1), attrs: attrs.join(';').toLowerCase() });
+      }
+      return jar;
+    };
+    const cookieHeader = (jar: Map<string, { value: string }>, names: readonly string[]): string =>
+      names.map((n) => `${n}=${jar.get(n)?.value ?? ''}`).join('; ');
+
+    // Unauthenticated probe is 200 { authenticated: false }, never 401
+    const anon = await httpJson<SessionBody>(env.apiBaseUrl, '/v1/auth/session');
+    expect(anon.status).toBe(200);
+    expect(anon.body).toEqual({ authenticated: false });
+
+    const password = `Kestrel!${randomBytes(12).toString('hex')}`;
+    const email = `cookie-${randomBytes(4).toString('hex')}@kestrelmq.io`;
+    const registered = await httpJson<AuthTokenResponse>(env.apiBaseUrl, '/v1/auth/register', {
+      method: 'POST',
+      json: { email, password, fullName: 'Cookie User' },
+    });
+    expect(registered.status).toBe(201);
+
+    const login = await httpJson<AuthTokenResponse>(env.apiBaseUrl, '/v1/auth/login', {
+      method: 'POST',
+      json: { email, password },
+    });
+    expect(login.status).toBe(200);
+    const jar = parseSetCookies(login.headers);
+    expect(jar.get('kmq_access')?.value).toBe(login.body.accessToken);
+    expect(jar.get('kmq_access')?.attrs).toContain('httponly');
+    expect(jar.get('kmq_access')?.attrs).toContain('path=/');
+    expect(jar.get('kmq_access')?.attrs).toContain('samesite=lax');
+    expect(jar.get('kmq_refresh')?.value).toBe(login.body.refreshToken);
+    expect(jar.get('kmq_refresh')?.attrs).toContain('httponly');
+    expect(jar.get('kmq_refresh')?.attrs).toContain('path=/v1/auth');
+
+    // Session probe with the access cookie
+    const session = await httpJson<SessionBody>(env.apiBaseUrl, '/v1/auth/session', {
+      headers: { Origin: TRUSTED_ORIGIN, Cookie: cookieHeader(jar, ['kmq_access']) },
+    });
+    expect(session.status).toBe(200);
+    expect(session.body).toEqual({
+      authenticated: true,
+      user: { id: login.body.user.id, email, name: 'Cookie User' },
+    });
+
+    // JwtAuthGuard accepts the cookie without any Authorization header
+    const created = await httpJson<CreatedWorkspaceResponse>(env.apiBaseUrl, '/v1/workspaces', {
+      method: 'POST',
+      headers: { Origin: TRUSTED_ORIGIN, Cookie: cookieHeader(jar, ['kmq_access']) },
+      json: { name: 'Cookie Workspace', slug: `cookie-${randomBytes(3).toString('hex')}` },
+    });
+    expect(created.status).toBe(201);
+
+    // CSRF: cookie-authenticated mutating request from an untrusted (or missing) Origin -> 403 problem+json
+    const csrfHeaders: ReadonlyArray<Record<string, string>> = [
+      { Origin: 'https://evil.example', Cookie: cookieHeader(jar, ['kmq_access']) },
+      { Cookie: cookieHeader(jar, ['kmq_access']) },
+    ];
+    for (const headers of csrfHeaders) {
+      const csrf = await httpJson<{ readonly status: number; readonly detail: string }>(
+        env.apiBaseUrl,
+        '/v1/workspaces',
+        { method: 'POST', headers, json: { name: 'Evil', slug: `evil-${randomBytes(3).toString('hex')}` } },
+      );
+      expect(csrf.status).toBe(403);
+      expect(csrf.body.status).toBe(403);
+      expect(csrf.body.detail).toBe('CSRF origin validation failed');
+    }
+    const csrfRefresh = await httpJson<unknown>(env.apiBaseUrl, '/v1/auth/refresh', {
+      method: 'POST',
+      headers: { Origin: 'https://evil.example', Cookie: cookieHeader(jar, ['kmq_refresh']) },
+      json: {},
+    });
+    expect(csrfRefresh.status).toBe(403);
+
+    // Refresh via kmq_refresh cookie rotates both cookies
+    const refreshed = await httpJson<AuthTokenResponse>(env.apiBaseUrl, '/v1/auth/refresh', {
+      method: 'POST',
+      headers: { Origin: TRUSTED_ORIGIN, Cookie: cookieHeader(jar, ['kmq_refresh']) },
+      json: {},
+    });
+    expect(refreshed.status).toBe(200);
+    const rotatedJar = parseSetCookies(refreshed.headers);
+    expect(rotatedJar.get('kmq_refresh')?.value).toBe(refreshed.body.refreshToken);
+    expect(rotatedJar.get('kmq_refresh')?.value).not.toBe(jar.get('kmq_refresh')?.value);
+    expect(rotatedJar.get('kmq_access')?.value).toBe(refreshed.body.accessToken);
+
+    // Replaying the old refresh cookie triggers reuse detection (401)
+    const replay = await httpJson<unknown>(env.apiBaseUrl, '/v1/auth/refresh', {
+      method: 'POST',
+      headers: { Origin: TRUSTED_ORIGIN, Cookie: cookieHeader(jar, ['kmq_refresh']) },
+      json: {},
+    });
+    expect(replay.status).toBe(401);
+
+    // Fresh login, then logout clears both cookies with matching Path and revokes the family
+    const relogin = await httpJson<AuthTokenResponse>(env.apiBaseUrl, '/v1/auth/login', {
+      method: 'POST',
+      json: { email, password },
+    });
+    const reloginJar = parseSetCookies(relogin.headers);
+    const logout = await httpJson<undefined>(env.apiBaseUrl, '/v1/auth/logout', {
+      method: 'POST',
+      headers: { Origin: TRUSTED_ORIGIN, Cookie: cookieHeader(reloginJar, ['kmq_access', 'kmq_refresh']) },
+    });
+    expect(logout.status).toBe(204);
+    const cleared = parseSetCookies(logout.headers);
+    expect(cleared.get('kmq_access')?.value).toBe('');
+    expect(cleared.get('kmq_access')?.attrs).toContain('path=/;');
+    expect(cleared.get('kmq_refresh')?.value).toBe('');
+    expect(cleared.get('kmq_refresh')?.attrs).toContain('path=/v1/auth');
+    expect(cleared.get('kmq_refresh')?.attrs).toMatch(/expires=thu, 01 jan 1970/);
+
+    const afterLogout = await httpJson<unknown>(env.apiBaseUrl, '/v1/auth/refresh', {
+      method: 'POST',
+      headers: { Origin: TRUSTED_ORIGIN, Cookie: cookieHeader(reloginJar, ['kmq_refresh']) },
+      json: {},
+    });
+    expect(afterLogout.status).toBe(401);
+
+    // Bearer-only (CLI/SDK) clients are unaffected
+    const cliLogin = await httpJson<AuthTokenResponse>(env.apiBaseUrl, '/v1/auth/login', {
+      method: 'POST',
+      json: { email, password },
+    });
+    const bearer = await httpJson<AuthTokenResponse>(env.apiBaseUrl, '/v1/auth/refresh', {
+      method: 'POST',
+      token: cliLogin.body.refreshToken,
+      json: {},
+    });
+    expect(bearer.status).toBe(200);
+    expect(bearer.body.accessToken).toBeTruthy();
+  });
+
   it('Flow 2: Outbound POST /v1/events (202) -> BullMQ worker delivery with verified X-KestrelMQ-Signature (v1=) -> DELIVERED + audit row + Idempotent replay (202)', async () => {
     env.sink.clearRequests('/sink/outbound');
 

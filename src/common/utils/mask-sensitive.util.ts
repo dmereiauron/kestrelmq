@@ -16,11 +16,11 @@ export interface MaskSensitiveOptions {
 
 /**
  * Checks whether an object/header property name matches any sensitive credential key family
- * (`password`, `apiKey`, `credentials`, `token`, `secret`, `privateKey`, or `authorization`).
+ * (`password`, `apiKey`, `credentials`, `token`, `secret`, `privateKey`, `authorization`, or `cookie`/`set-cookie` headers).
  */
 export function isSensitiveKey(key: string): boolean {
   const normalized = key.toLowerCase().replace(/[_-]/g, '');
-  if (normalized === 'authorization') {
+  if (normalized === 'authorization' || normalized === 'cookie' || normalized === 'setcookie') {
     return true;
   }
   return SENSITIVE_KEY_TOKENS.some((token) => normalized.includes(token));

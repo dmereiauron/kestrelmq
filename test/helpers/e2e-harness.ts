@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import type { INestApplicationContext } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
+import cookieParser from 'cookie-parser';
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testcontainers/postgresql';
 import { RedisContainer, type StartedRedisContainer } from '@testcontainers/redis';
 import { execFileSync } from 'node:child_process';
@@ -87,6 +88,7 @@ export async function startE2eEnvironment(options?: {
     rawBody: true,
     logger: ['error', 'warn'],
   });
+  app.use(cookieParser());
   app.enableShutdownHooks();
   app.setGlobalPrefix('v1', { exclude: [MCP_HTTP_PATH] });
   setupSwagger(app);

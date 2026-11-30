@@ -9,6 +9,7 @@ import { APP_FILTER, APP_INTERCEPTOR, APP_PIPE } from '@nestjs/core';
 import { CryptoModule } from './common/crypto/crypto.module.js';
 import { HttpExceptionFilter } from './common/filters/http-exception.filter.js';
 import { LoggingInterceptor } from './common/interceptors/logging.interceptor.js';
+import { CsrfOriginMiddleware } from './common/middleware/csrf-origin.middleware.js';
 import { RequestContextMiddleware } from './common/middleware/request-context.middleware.js';
 import { PrismaModule } from './common/prisma/prisma.module.js';
 import { QueueModule } from './common/queue/queue.module.js';
@@ -77,6 +78,6 @@ import { WorkspacesModule } from './modules/workspaces/workspaces.module.js';
 })
 export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer): void {
-    consumer.apply(RequestContextMiddleware).forRoutes('{*path}');
+    consumer.apply(RequestContextMiddleware, CsrfOriginMiddleware).forRoutes('{*path}');
   }
 }

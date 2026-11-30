@@ -27,3 +27,10 @@ export interface AuthTokenResponse {
   readonly expiresIn: number;
   readonly user: PublicUserProfile;
 }
+
+export type SessionStatus =
+  | { readonly authenticated: false }
+  | {
+      readonly authenticated: true;
+      readonly user: { readonly id: string; readonly email: string; readonly name: string };
+    };

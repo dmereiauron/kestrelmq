@@ -1,11 +1,13 @@
 import {
   Body,
   Controller,
-  Headers,
+  Get,
+  Header,
   HttpCode,
   HttpStatus,
   Post,
-  UseGuards,
+  Req,
+  Res,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
@@ -15,16 +17,21 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
-import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
-import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
-import type { AuthenticatedUser } from '../../common/interfaces/authenticated-request.interface.js';
+import type { Request, Response } from 'express';
+import {
+  ACCESS_COOKIE_NAME,
+  REFRESH_COOKIE_NAME,
+  readCookie,
+} from '../../common/auth/cookies.js';
+import { Public } from '../../common/decorators/public.decorator.js';
 import { SWAGGER_BEARER_AUTH } from '../../common/swagger/api-workspace-header.decorator.js';
 import { ProblemDetailsDto } from '../../common/swagger/problem-details.dto.js';
+import { AuthCookieService } from './auth-cookie.service.js';
 import { AuthService } from './auth.service.js';
 import { LoginDto } from './dto/login.dto.js';
 import { RefreshTokenDto } from './dto/refresh-token.dto.js';
 import { RegisterDto } from './dto/register.dto.js';
-import type { AuthTokenResponse } from './interfaces/jwt-payload.interface.js';
+import type { AuthTokenResponse, SessionStatus } from './interfaces/jwt-payload.interface.js';
 
 const BEARER_PATTERN = /^Bearer\s+(\S+)$/i;
 
@@ -32,9 +39,11 @@ const BEARER_PATTERN = /^Bearer\s+(\S+)$/i;
 @Controller('auth')
 export class AuthController {
   readonly #authService: AuthService;
+  readonly #cookies: AuthCookieService;
 
-  constructor(authService: AuthService) {
+  constructor(authService: AuthService, cookies: AuthCookieService) {
     this.#authService = authService;
+    this.#cookies = cookies;
   }
 
   @Post('register')
@@ -42,8 +51,13 @@ export class AuthController {
   @ApiResponse({ status: 201, description: 'User registered and token pair issued' })
   @ApiResponse({ status: 400, description: 'Validation error', type: ProblemDetailsDto })
   @ApiResponse({ status: 409, description: 'Email already registered', type: ProblemDetailsDto })
-  async register(@Body() dto: RegisterDto): Promise<AuthTokenResponse> {
-    return this.#authService.register(dto);
+  async register(
+    @Body() dto: RegisterDto,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<AuthTokenResponse> {
+    const session = await this.#authService.register(dto);
+    this.#cookies.setSession(res, session);
+    return session;
   }
 
   @Post('login')
@@ -51,8 +65,13 @@ export class AuthController {
   @ApiOperation({ summary: 'Authenticate user credentials and issue Access/Refresh JWTs' })
   @ApiOkResponse({ description: 'Authenticated token pair and user profile' })
   @ApiResponse({ status: 401, description: 'Invalid email or password', type: ProblemDetailsDto })
-  async login(@Body() dto: LoginDto): Promise<AuthTokenResponse> {
-    return this.#authService.login(dto);
+  async login(
+    @Body() dto: LoginDto,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<AuthTokenResponse> {
+    const session = await this.#authService.login(dto);
+    this.#cookies.setSession(res, session);
+    return session;
   }
 
   @Post('refresh')
@@ -68,28 +87,50 @@ export class AuthController {
     type: ProblemDetailsDto,
   })
   async refresh(
-    @Headers('authorization') authHeader: string | undefined,
+    @Req() req: Request,
     @Body() dto: RefreshTokenDto,
+    @Res({ passthrough: true }) res: Response,
   ): Promise<AuthTokenResponse> {
-    let rawToken = dto.refreshToken;
-    if (typeof authHeader === 'string' && authHeader.trim().length > 0) {
-      const match = BEARER_PATTERN.exec(authHeader.trim());
-      if (match?.[1]) {
-        rawToken = match[1];
-      }
-    }
-
-    return this.#authService.refresh(rawToken);
+    const session = await this.#authService.refresh(
+      readCookie(req, REFRESH_COOKIE_NAME) ?? bearerToken(req) ?? dto.refreshToken,
+    );
+    this.#cookies.setSession(res, session);
+    return session;
   }
 
   @Post('logout')
-  @UseGuards(JwtAuthGuard)
+  @Public()
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiBearerAuth(SWAGGER_BEARER_AUTH)
-  @ApiOperation({ summary: 'Revoke active Refresh token session family' })
-  @ApiNoContentResponse({ description: 'Session revoked' })
-  @ApiResponse({ status: 401, description: 'Unauthorized', type: ProblemDetailsDto })
-  async logout(@CurrentUser() user: AuthenticatedUser): Promise<void> {
-    await this.#authService.logout(user.sessionId);
+  @ApiOperation({
+    summary: 'Revoke the Refresh session family and clear auth cookies (idempotent)',
+  })
+  @ApiNoContentResponse({ description: 'Session revoked and cookies cleared' })
+  async logout(
+    @Req() req: Request,
+    @Body() dto: RefreshTokenDto,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<void> {
+    await this.#authService.revokeByToken({
+      refreshToken: readCookie(req, REFRESH_COOKIE_NAME) ?? dto.refreshToken,
+      accessToken: bearerToken(req) ?? readCookie(req, ACCESS_COOKIE_NAME),
+    });
+    this.#cookies.clearSession(res);
   }
+
+  @Get('session')
+  @Public()
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    summary: 'Probe the cookie session; always 200 with { authenticated } (never 401)',
+  })
+  @ApiOkResponse({ description: 'Session state' })
+  async session(@Req() req: Request): Promise<SessionStatus> {
+    return this.#authService.getSession(readCookie(req, ACCESS_COOKIE_NAME));
+  }
+}
+
+function bearerToken(req: Request): string | undefined {
+  const header = req.headers.authorization;
+  return typeof header === 'string' ? BEARER_PATTERN.exec(header.trim())?.[1] : undefined;
 }

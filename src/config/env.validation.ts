@@ -3,6 +3,9 @@ import { z } from 'zod';
 export const BILLING_MODES = ['self-hosted', 'cloud'] as const;
 export type BillingMode = (typeof BILLING_MODES)[number];
 
+export const COOKIE_SAME_SITE_VALUES = ['none', 'lax', 'strict'] as const;
+export type CookieSameSite = (typeof COOKIE_SAME_SITE_VALUES)[number];
+
 export const envSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
@@ -17,6 +20,12 @@ export const envSchema = z
         message: 'CORS_ORIGINS must contain at least one valid origin',
       })
       .default('http://localhost:3001'),
+    COOKIE_DOMAIN: z
+      .string()
+      .trim()
+      .optional()
+      .transform((val) => (val && val.length > 0 ? val : undefined)),
+    COOKIE_SAMESITE: z.enum(COOKIE_SAME_SITE_VALUES).optional(),
     POSTGRES_URL: z.url({
       protocol: /^postgres(ql)?$/,
       error: 'POSTGRES_URL must be a valid postgres:// or postgresql:// connection URL',
@@ -48,7 +57,16 @@ export const envSchema = z
   .refine((env) => env.JWT_ACCESS_SECRET !== env.JWT_REFRESH_SECRET, {
     path: ['JWT_REFRESH_SECRET'],
     message: 'JWT_ACCESS_SECRET and JWT_REFRESH_SECRET must be distinct secrets',
-  });
+  })
+  .refine((env) => env.COOKIE_SAMESITE !== 'none' || env.NODE_ENV === 'production', {
+    path: ['COOKIE_SAMESITE'],
+    message: 'COOKIE_SAMESITE=none requires NODE_ENV=production (browsers reject non-Secure SameSite=None cookies)',
+  })
+  .transform((env) => ({
+    ...env,
+    COOKIE_SAMESITE: (env.COOKIE_SAMESITE ??
+      (env.NODE_ENV === 'production' ? 'none' : 'lax')) as CookieSameSite,
+  }));
 
 export type EnvConfig = z.infer<typeof envSchema>;
 
