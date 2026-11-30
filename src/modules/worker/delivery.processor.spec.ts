@@ -1,5 +1,6 @@
 import { DelayedError, type Job, type Queue, UnrecoverableError } from 'bullmq';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { Logger } from '@nestjs/common';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PrismaService } from '../../common/prisma/prisma.service.js';
 import type {
@@ -18,6 +19,7 @@ import type { IntegrationsService } from '../integrations/integrations.service.j
 import {
   ProviderConfigurationError,
   ProviderDeliveryError,
+  ProviderSsrfBlockedError,
 } from '../providers/errors/provider-delivery.error.js';
 import type {
   NotificationProvider,
@@ -618,5 +620,71 @@ describe('DeliveryProcessor (@Processor("deliveries"))', () => {
     await expect(
       processor.process(makeJob({ deliveryId, workspaceId, eventId })),
     ).rejects.toThrow(UnrecoverableError);
+  });
+
+  it('fails an SSRF-blocked delivery terminally on the first attempt (no retry scheduled), emits an audit log and dead-letters it', async () => {
+    const workspaceId = randomUUID();
+    const eventId = randomUUID();
+    const deliveryId = randomUUID();
+    const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    deliveryFindUniqueMock.mockResolvedValueOnce({
+      id: deliveryId,
+      workspaceId,
+      eventId,
+      status: DeliveryStatus.PENDING,
+      attemptCount: 0,
+      maxAttempts: 5,
+      workspace: { webhookSigningSecret: randomBytes(24).toString('hex') },
+      event: {
+        id: eventId,
+        eventName: 'order.paid',
+        direction: EventDirection.OUTBOUND,
+        recipient: {},
+        payload: {},
+        inboundSource: null,
+      },
+      routingRule: null,
+      integration: {
+        id: randomUUID(),
+        channel: IntegrationChannel.WEBHOOK,
+        provider: IntegrationProvider.CUSTOM_WEBHOOK,
+        encryptedCredentials: 'enc',
+        iv: 'iv',
+        authTag: 'tag',
+        isActive: true,
+      },
+    });
+    decryptCredentialsMock.mockReturnValueOnce({ url: 'https://rebind.example/hook' });
+    providerSendMock.mockRejectedValueOnce(
+      new ProviderSsrfBlockedError(
+        IntegrationProvider.CUSTOM_WEBHOOK,
+        'Webhook target blocked: resolves to a blocked address',
+        { reason: 'BLOCKED_ADDRESS', hostname: 'rebind.example', blockedAddress: '169.254.169.254' },
+      ),
+    );
+
+    await expect(
+      processor.process(makeJob({ deliveryId, workspaceId, eventId })),
+    ).rejects.toThrow(UnrecoverableError);
+
+    expect(deliveryUpdateMock).toHaveBeenLastCalledWith({
+      where: { id: deliveryId },
+      data: { status: DeliveryStatus.FAILED, attemptCount: 1, nextRetryAt: null },
+    });
+    expect(dlqAddMock).toHaveBeenCalledOnce();
+
+    const auditLine = warnSpy.mock.calls
+      .map(([message]) => String(message))
+      .find((message) => message.includes('ssrf.delivery_blocked'));
+    expect(auditLine).toBeDefined();
+    expect(JSON.parse(auditLine ?? '{}')).toMatchObject({
+      audit: 'ssrf.delivery_blocked',
+      deliveryId,
+      workspaceId,
+      reason: 'BLOCKED_ADDRESS',
+      blockedAddress: '169.254.169.254',
+    });
+    warnSpy.mockRestore();
   });
 });

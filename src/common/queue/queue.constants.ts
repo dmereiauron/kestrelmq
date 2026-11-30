@@ -1,6 +1,7 @@
 export const DELIVERIES_QUEUE = 'deliveries' as const;
 export const DELIVERIES_DLQ_QUEUE = 'deliveries-dlq' as const;
 export const MAINTENANCE_QUEUE = 'maintenance' as const;
+export const QUOTA_ALERTS_QUEUE = 'quota-alerts' as const;
 export const KESTREL_BACKOFF_TYPE = 'kestrel-exponential' as const;
 
 export const DEFAULT_DELIVERY_MAX_ATTEMPTS = 5 as const;
@@ -38,4 +39,21 @@ export interface DlqJobPayload {
   readonly statusCode: number | null;
   readonly attemptsMade: number;
   readonly failedAt: string;
+}
+
+export const QUOTA_ALERT_JOB_NAMES = {
+  SEND_QUOTA_ALERT: 'send-quota-alert',
+} as const;
+
+export type QuotaAlertKind = 'WARNING' | 'LIMIT_REACHED' | 'OVERAGE_STARTED';
+
+export interface QuotaAlertJobPayload {
+  readonly workspaceId: string;
+  /** UTC calendar month, `YYYY-MM`. */
+  readonly period: string;
+  readonly threshold: 80 | 100;
+  readonly kind: QuotaAlertKind;
+  readonly plan: string;
+  readonly count: number;
+  readonly limit: number;
 }

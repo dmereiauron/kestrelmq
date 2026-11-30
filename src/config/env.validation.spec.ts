@@ -164,4 +164,41 @@ describe('validateEnv', () => {
       '.example.com',
     );
   });
+
+  it('defaults ALLOW_PRIVATE_WEBHOOK_TARGETS to false, accepts it outside production, and rejects it in production', () => {
+    expect(validateEnv(buildValidEnv()).ALLOW_PRIVATE_WEBHOOK_TARGETS).toBe(false);
+    expect(
+      validateEnv(buildValidEnv({ ALLOW_PRIVATE_WEBHOOK_TARGETS: 'true' })).ALLOW_PRIVATE_WEBHOOK_TARGETS,
+    ).toBe(true);
+    expect(
+      validateEnv(buildValidEnv({ NODE_ENV: 'development', ALLOW_PRIVATE_WEBHOOK_TARGETS: 'true' }))
+        .ALLOW_PRIVATE_WEBHOOK_TARGETS,
+    ).toBe(true);
+    expect(() =>
+      validateEnv(buildValidEnv({ NODE_ENV: 'production', ALLOW_PRIVATE_WEBHOOK_TARGETS: 'true' })),
+    ).toThrow(/ALLOW_PRIVATE_WEBHOOK_TARGETS/);
+    expect(
+      validateEnv(buildValidEnv({ NODE_ENV: 'production', ALLOW_PRIVATE_WEBHOOK_TARGETS: 'false' }))
+        .ALLOW_PRIVATE_WEBHOOK_TARGETS,
+    ).toBe(false);
+  });
+
+  it('applies WORKER_SHUTDOWN_TIMEOUT_MS default (25000) and requires MAIL_FROM when RESEND_API_KEY is set', () => {
+    expect(validateEnv(buildValidEnv()).WORKER_SHUTDOWN_TIMEOUT_MS).toBe(25_000);
+    expect(validateEnv(buildValidEnv({ WORKER_SHUTDOWN_TIMEOUT_MS: '1500' })).WORKER_SHUTDOWN_TIMEOUT_MS).toBe(
+      1_500,
+    );
+    expect(() => validateEnv(buildValidEnv({ WORKER_SHUTDOWN_TIMEOUT_MS: '0' }))).toThrow(
+      /WORKER_SHUTDOWN_TIMEOUT_MS/,
+    );
+
+    const unset = validateEnv(buildValidEnv());
+    expect(unset.RESEND_API_KEY).toBeUndefined();
+    expect(unset.MAIL_FROM).toBeUndefined();
+    expect(() => validateEnv(buildValidEnv({ RESEND_API_KEY: 'resend-test-key' }))).toThrow(/MAIL_FROM/);
+    expect(
+      validateEnv(buildValidEnv({ RESEND_API_KEY: 'resend-test-key', MAIL_FROM: 'KestrelMQ <a@b.co>' }))
+        .MAIL_FROM,
+    ).toBe('KestrelMQ <a@b.co>');
+  });
 });

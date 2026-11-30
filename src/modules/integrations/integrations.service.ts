@@ -3,9 +3,16 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  UnprocessableEntityException,
 } from '@nestjs/common';
 import { CryptoService } from '../../common/crypto/crypto.service.js';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
+import {
+  SsrfGuard,
+  SsrfResolutionError,
+  SsrfViolationError,
+} from '../../common/security/ssrf-guard.js';
+import { IntegrationProvider as IntegrationProviderValue } from '../../generated/prisma/enums.js';
 import type { IntegrationChannel, IntegrationProvider } from '../../generated/prisma/enums.js';
 import {
   ProviderConfigurationError,
@@ -19,6 +26,7 @@ import {
 } from '../providers/schemas/provider-credentials.schema.js';
 import type { CreateIntegrationDto } from './dto/create-integration.dto.js';
 import type { TestIntegrationDto } from './dto/test-integration.dto.js';
+import type { UpdateIntegrationDto } from './dto/update-integration.dto.js';
 
 export interface IntegrationResponse {
   readonly id: string;
@@ -62,15 +70,36 @@ export class IntegrationsService {
   readonly #prismaService: PrismaService;
   readonly #cryptoService: CryptoService;
   readonly #providerFactory: ProviderFactory;
+  readonly #ssrfGuard: SsrfGuard;
 
   constructor(
     prismaService: PrismaService,
     cryptoService: CryptoService,
     providerFactory: ProviderFactory,
+    ssrfGuard: SsrfGuard,
   ) {
     this.#prismaService = prismaService;
     this.#cryptoService = cryptoService;
     this.#providerFactory = providerFactory;
+    this.#ssrfGuard = ssrfGuard;
+  }
+
+  /** Rejects webhook targets that resolve to private/loopback/metadata ranges with `422`. */
+  async #assertSafeWebhookTarget(
+    provider: IntegrationProvider,
+    credentials: ProviderCredentials,
+  ): Promise<void> {
+    if (provider !== IntegrationProviderValue.CUSTOM_WEBHOOK || !('url' in credentials)) {
+      return;
+    }
+    try {
+      await this.#ssrfGuard.resolveAndValidate(String(credentials.url));
+    } catch (error: unknown) {
+      if (error instanceof SsrfViolationError || error instanceof SsrfResolutionError) {
+        throw new UnprocessableEntityException(`Webhook URL rejected: ${error.message}`);
+      }
+      throw error;
+    }
   }
 
   async createIntegration(
@@ -99,6 +128,8 @@ export class IntegrationsService {
       throw error;
     }
 
+    await this.#assertSafeWebhookTarget(dto.provider, validatedCredentials);
+
     const { ciphertext, iv, authTag } = this.#cryptoService.encryptDetached(
       JSON.stringify(validatedCredentials),
     );
@@ -114,6 +145,68 @@ export class IntegrationsService {
         authTag,
         isActive: dto.isActive ?? true,
       },
+      select: SAFE_INTEGRATION_SELECT,
+    });
+  }
+
+  async updateIntegration(
+    workspaceId: string,
+    integrationId: string,
+    dto: UpdateIntegrationDto,
+  ): Promise<IntegrationResponse> {
+    const existing = await this.#prismaService.integration.findFirst({
+      where: { id: integrationId, workspaceId },
+      select: { id: true, provider: true },
+    });
+
+    if (!existing) {
+      throw new NotFoundException('Integration not found');
+    }
+
+    const data: {
+      name?: string;
+      isActive?: boolean;
+      encryptedCredentials?: string;
+      iv?: string;
+      authTag?: string;
+    } = {};
+
+    if (dto.name !== undefined) {
+      const trimmedName = dto.name.trim();
+      if (trimmedName.length === 0) {
+        throw new BadRequestException('Integration name must not be empty');
+      }
+      data.name = trimmedName;
+    }
+
+    if (dto.isActive !== undefined) {
+      data.isActive = dto.isActive;
+    }
+
+    if (dto.credentials !== undefined) {
+      let validatedCredentials: ProviderCredentials;
+      try {
+        validatedCredentials = parseProviderCredentials(existing.provider, dto.credentials);
+      } catch (error: unknown) {
+        if (error instanceof ProviderConfigurationError) {
+          throw new BadRequestException(error.message);
+        }
+        throw error;
+      }
+
+      await this.#assertSafeWebhookTarget(existing.provider, validatedCredentials);
+
+      const { ciphertext, iv, authTag } = this.#cryptoService.encryptDetached(
+        JSON.stringify(validatedCredentials),
+      );
+      data.encryptedCredentials = ciphertext;
+      data.iv = iv;
+      data.authTag = authTag;
+    }
+
+    return this.#prismaService.integration.update({
+      where: { id: existing.id },
+      data,
       select: SAFE_INTEGRATION_SELECT,
     });
   }

@@ -15,6 +15,7 @@ import type { PrismaService } from '../../common/prisma/prisma.service.js';
 import type { RedisService } from '../../common/redis/redis.service.js';
 import type { BillingMode, EnvConfig } from '../../config/env.validation.js';
 import { WorkspacePlan, WorkspaceRole } from '../../generated/prisma/enums.js';
+import type { DeliveryQuotaService } from '../billing/delivery-quota.service.js';
 import { AddWorkspaceMemberDto } from './dto/add-workspace-member.dto.js';
 import { CreateApiKeyDto } from './dto/create-api-key.dto.js';
 import { CreateWorkspaceDto } from './dto/create-workspace.dto.js';
@@ -31,6 +32,7 @@ describe('WorkspacesService & WorkspacesController', () => {
   let memberCreateMock: ReturnType<typeof vi.fn>;
   let apiKeyCreateMock: ReturnType<typeof vi.fn>;
   let redisDelMock: ReturnType<typeof vi.fn>;
+  const getUsageMock = vi.fn();
   let prismaService: PrismaService;
   let service: WorkspacesService;
   let controller: WorkspacesController;
@@ -50,7 +52,13 @@ describe('WorkspacesService & WorkspacesController', () => {
       get: (key: string) => config[key],
     } as unknown as ConfigService<EnvConfig, true>;
     const redisService = { del: redisDelMock } as unknown as RedisService;
-    return new WorkspacesService(prismaService, cryptoService, redisService, configService);
+    return new WorkspacesService(
+      prismaService,
+      cryptoService,
+      redisService,
+      configService,
+      { getUsage: getUsageMock } as unknown as DeliveryQuotaService,
+    );
   };
 
   beforeEach(() => {
@@ -261,6 +269,37 @@ describe('WorkspacesService & WorkspacesController', () => {
     expect(rotated.updatedAt).toBe(updatedAt);
   });
 
+  it('GET usage returns quota state, overage count and plan limit; 404 for unknown workspaces', async () => {
+    const wsId = randomUUID();
+    const cloud = buildService('cloud');
+
+    workspaceFindUniqueMock.mockResolvedValueOnce(null);
+    await expect(cloud.getWorkspaceUsage(wsId)).rejects.toBeInstanceOf(NotFoundException);
+
+    workspaceFindUniqueMock.mockResolvedValueOnce({ id: wsId, plan: WorkspacePlan.PRO });
+    getUsageMock.mockResolvedValueOnce({
+      period: '2026-11',
+      count: 500_250,
+      limit: 500_000,
+      remaining: 0,
+      quotaState: 'OVERAGE',
+      overageCount: 250,
+      resetEpochSec: 1_796_083_200,
+    });
+
+    await expect(cloud.getWorkspaceUsage(wsId)).resolves.toMatchObject({
+      workspaceId: wsId,
+      plan: WorkspacePlan.PRO,
+      billingMode: 'cloud',
+      monthlyDeliveries: 500_000,
+      currentUsage: 500_250,
+      monthlyDeliveriesUsed: 500_250,
+      quotaState: 'OVERAGE',
+      overageCount: 250,
+    });
+    expect(getUsageMock).toHaveBeenCalledWith(wsId, WorkspacePlan.PRO);
+  });
+
   it('validates CreateWorkspaceDto, AddWorkspaceMemberDto, and CreateApiKeyDto constraints', async () => {
     expect(
       await validate(plainToInstance(CreateWorkspaceDto, { name: 'Acme', slug: 'acme-prod' })),
@@ -309,7 +348,19 @@ describe('WorkspacesService & WorkspacesController', () => {
 
     it('returns FREE tier limits and billing mode from GET, and 404 when missing', async () => {
       workspaceFindUniqueMock.mockResolvedValueOnce(buildRecord(WorkspacePlan.FREE));
+      getUsageMock.mockResolvedValueOnce({
+        period: '2026-11',
+        count: 8_500,
+        limit: 10_000,
+        remaining: 1_500,
+        quotaState: 'WARNING',
+        overageCount: 0,
+        resetEpochSec: 1_796_083_200,
+      });
       await expect(controller.getWorkspace(wsId)).resolves.toMatchObject({
+        quotaState: 'WARNING',
+        overageCount: 0,
+        monthlyDeliveriesUsed: 8_500,
         id: wsId,
         name: 'Acme',
         slug: 'acme',

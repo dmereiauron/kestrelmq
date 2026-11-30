@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { McpExecutionContext, type McpContextType } from '@nestjs/mcp';
 import type { Response } from 'express';
+import { QuotaExceededException } from '../billing/quota-exceeded.exception.js';
 import type { AuthenticatedRequest } from '../interfaces/authenticated-request.interface.js';
 import { maskSensitiveData } from '../utils/mask-sensitive.util.js';
 
@@ -98,6 +99,14 @@ export class HttpExceptionFilter implements ExceptionFilter {
           error: maskSensitiveData(exception, { maskPii: true }),
         }),
       );
+    }
+
+    if (exception instanceof QuotaExceededException) {
+      const retryAfterSec = Math.max(1, exception.quota.resetEpochSec - Math.floor(Date.now() / 1_000));
+      response.setHeader('X-Quota-Limit', String(exception.quota.limit));
+      response.setHeader('X-Quota-Remaining', '0');
+      response.setHeader('X-Quota-Reset', String(exception.quota.resetEpochSec));
+      response.setHeader('Retry-After', String(retryAfterSec));
     }
 
     const descriptor = STATUS_DESCRIPTORS[status];

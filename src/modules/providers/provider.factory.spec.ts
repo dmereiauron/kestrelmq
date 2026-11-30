@@ -1,6 +1,8 @@
 import { ConfigService } from '@nestjs/config';
 import { randomBytes } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { PinnedHttpClient } from '../../common/security/pinned-http.client.js';
+import type { SsrfGuard } from '../../common/security/ssrf-guard.js';
 import { CryptoService } from '../../common/crypto/crypto.service.js';
 import type { EnvConfig } from '../../config/env.validation.js';
 import { IntegrationChannel, IntegrationProvider } from '../../generated/prisma/enums.js';
@@ -28,7 +30,11 @@ describe('ProviderFactory & credential schemas', () => {
       ),
     } as unknown as ConfigService<EnvConfig, true>;
 
-    webhookAdapter = new WebhookAdapter(new CryptoService(configService));
+    webhookAdapter = new WebhookAdapter(
+      new CryptoService(configService),
+      {} as unknown as SsrfGuard,
+      {} as unknown as PinnedHttpClient,
+    );
     telegramAdapter = new TelegramAdapter();
     mailgunAdapter = new MailgunAdapter();
     factory = new ProviderFactory([webhookAdapter, telegramAdapter, mailgunAdapter]);

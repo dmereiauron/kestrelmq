@@ -7,6 +7,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { QuotaExceededException } from '../billing/quota-exceeded.exception.js';
 import { createMcpCallFixture } from '../../modules/mcp/testing/mcp-context.fixture.js';
 import { HttpExceptionFilter, type ProblemDetails } from './http-exception.filter.js';
 
@@ -71,6 +72,47 @@ describe('HttpExceptionFilter (RFC 9457)', () => {
     expect(body?.detail).toBe('Invalid or expired access token');
     expect(body?.instance).toBe('/v1/workspaces');
     expect(Number.isNaN(Date.parse(body?.timestamp ?? ''))).toBe(false);
+  });
+
+  it('maps QuotaExceededException to 429 problem details with X-Quota-* and Retry-After headers', () => {
+    const headers: Record<string, string> = {};
+    let body: ProblemDetails | undefined;
+    let status: number | undefined;
+    const response = {
+      status: vi.fn((code: number) => {
+        status = code;
+        return response;
+      }),
+      type: vi.fn(() => response),
+      json: vi.fn((payload: ProblemDetails) => {
+        body = payload;
+        return response;
+      }),
+      setHeader: vi.fn((name: string, value: string) => {
+        headers[name] = value;
+      }),
+    };
+    const host = {
+      getType: () => 'http',
+      switchToHttp: () => ({
+        getRequest: () => ({ originalUrl: '/v1/events', url: '/v1/events' }),
+        getResponse: () => response,
+      }),
+    } as unknown as ArgumentsHost;
+
+    const resetEpochSec = Math.floor(Date.now() / 1_000) + 3_600;
+    new HttpExceptionFilter().catch(
+      new QuotaExceededException({ limit: 10_000, resetEpochSec, period: '2026-11' }),
+      host,
+    );
+
+    expect(status).toBe(429);
+    expect(body?.type).toBe('https://errors.kestrelmq.io/too-many-requests');
+    expect(body?.detail).toContain('10000');
+    expect(headers['X-Quota-Limit']).toBe('10000');
+    expect(headers['X-Quota-Remaining']).toBe('0');
+    expect(headers['X-Quota-Reset']).toBe(String(resetEpochSec));
+    expect(Number(headers['Retry-After'])).toBeGreaterThan(3_500);
   });
 
   it('aggregates ValidationPipe array messages into detail and errors extension', () => {

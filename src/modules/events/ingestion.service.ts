@@ -18,6 +18,10 @@ import {
   type MatchedRoutingRuleRecord,
   RulesService,
 } from '../rules/rules.service.js';
+import {
+  DeliveryQuotaService,
+  type QuotaReservation,
+} from '../billing/delivery-quota.service.js';
 import { EventSchemasService } from '../schemas/event-schemas.service.js';
 import type { IngestEventDto } from './dto/ingest-event.dto.js';
 
@@ -120,6 +124,7 @@ export class IngestionService {
   readonly #eventSchemasService: EventSchemasService;
   readonly #rulesService: RulesService;
   readonly #deliveriesQueue: Queue<DeliveryJobPayload, unknown, string>;
+  readonly #quotaService: DeliveryQuotaService;
 
   constructor(
     prismaService: PrismaService,
@@ -127,12 +132,14 @@ export class IngestionService {
     eventSchemasService: EventSchemasService,
     rulesService: RulesService,
     @InjectQueue(DELIVERIES_QUEUE) deliveriesQueue: Queue<DeliveryJobPayload, unknown, string>,
+    quotaService: DeliveryQuotaService,
   ) {
     this.#prismaService = prismaService;
     this.#redisService = redisService;
     this.#eventSchemasService = eventSchemasService;
     this.#rulesService = rulesService;
     this.#deliveriesQueue = deliveriesQueue;
+    this.#quotaService = quotaService;
   }
 
   async ingestEvent(
@@ -157,6 +164,7 @@ export class IngestionService {
 
     let redisKey: string | null = null;
     let lockToken: string | null = null;
+    let reservation: QuotaReservation | null = null;
 
     if (idempotencyKey !== null) {
       redisKey = `idempotency:${workspaceId}:${idempotencyKey}`;
@@ -195,6 +203,10 @@ export class IngestionService {
         payload: dto.payload,
         recipient: dto.recipient,
       });
+
+      if (matchedRules.length > 0) {
+        reservation = await this.#quotaService.reserveOrThrow(workspaceId, matchedRules.length);
+      }
 
       const initialStatus = isDelayed ? DeliveryStatus.SCHEDULED : DeliveryStatus.PENDING;
       const schemaWarningsJson =
@@ -251,6 +263,9 @@ export class IngestionService {
         };
       });
 
+      // Deliveries are committed: the reservation now stands for real usage and must not be released.
+      reservation = null;
+
       if (persisted.deliveries.length > 0) {
         await this.#deliveriesQueue.addBulk(
           persisted.deliveries.map((delivery) => ({
@@ -288,6 +303,10 @@ export class IngestionService {
 
       return response;
     } catch (error: unknown) {
+      if (reservation !== null) {
+        await this.#quotaService.release(reservation);
+      }
+
       if (idempotencyKey !== null && isPrismaUniqueConstraintError(error)) {
         const recovered = await this.#findEventByIdempotencyKey(workspaceId, idempotencyKey);
         if (recovered !== null) {

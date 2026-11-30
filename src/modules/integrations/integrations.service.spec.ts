@@ -2,6 +2,7 @@ import {
   BadGatewayException,
   BadRequestException,
   NotFoundException,
+  UnprocessableEntityException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { plainToInstance } from 'class-transformer';
@@ -10,6 +11,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CryptoService } from '../../common/crypto/crypto.service.js';
 import type { PrismaService } from '../../common/prisma/prisma.service.js';
+import type { PinnedHttpClient } from '../../common/security/pinned-http.client.js';
+import { type SsrfGuard, SsrfViolationError } from '../../common/security/ssrf-guard.js';
 import type { EnvConfig } from '../../config/env.validation.js';
 import { IntegrationChannel, IntegrationProvider } from '../../generated/prisma/enums.js';
 import { MailgunAdapter } from '../providers/adapters/mailgun.adapter.js';
@@ -35,6 +38,8 @@ describe('IntegrationsService & IntegrationsController', () => {
   let integrationFindManyMock: ReturnType<typeof vi.fn>;
   let integrationFindFirstMock: ReturnType<typeof vi.fn>;
   let integrationDeleteManyMock: ReturnType<typeof vi.fn>;
+  let integrationUpdateMock: ReturnType<typeof vi.fn>;
+  let ssrfResolveMock: ReturnType<typeof vi.fn>;
   let service: IntegrationsService;
   let controller: IntegrationsController;
 
@@ -46,8 +51,17 @@ describe('IntegrationsService & IntegrationsController', () => {
       ),
     } as unknown as ConfigService<EnvConfig, true>;
 
+    ssrfResolveMock = vi.fn(async (candidate: string) => {
+      const url = new URL(candidate);
+      return { url, hostname: url.hostname, addresses: [{ address: '93.184.216.34', family: 4 }] };
+    });
+    const ssrfGuard = { resolveAndValidate: ssrfResolveMock } as unknown as SsrfGuard;
     cryptoService = new CryptoService(configService);
-    webhookAdapter = new WebhookAdapter(cryptoService);
+    webhookAdapter = new WebhookAdapter(
+      cryptoService,
+      ssrfGuard,
+      {} as unknown as PinnedHttpClient,
+    );
     telegramAdapter = new TelegramAdapter();
     mailgunAdapter = new MailgunAdapter();
     providerFactory = new ProviderFactory([webhookAdapter, telegramAdapter, mailgunAdapter]);
@@ -56,6 +70,7 @@ describe('IntegrationsService & IntegrationsController', () => {
     integrationFindManyMock = vi.fn();
     integrationFindFirstMock = vi.fn();
     integrationDeleteManyMock = vi.fn();
+    integrationUpdateMock = vi.fn();
 
     const prismaService = {
       integration: {
@@ -63,10 +78,11 @@ describe('IntegrationsService & IntegrationsController', () => {
         findMany: integrationFindManyMock,
         findFirst: integrationFindFirstMock,
         deleteMany: integrationDeleteManyMock,
+        update: integrationUpdateMock,
       },
     } as unknown as PrismaService;
 
-    service = new IntegrationsService(prismaService, cryptoService, providerFactory);
+    service = new IntegrationsService(prismaService, cryptoService, providerFactory, ssrfGuard);
     controller = new IntegrationsController(service);
   });
 
@@ -299,6 +315,73 @@ describe('IntegrationsService & IntegrationsController', () => {
     await expect(controller.testIntegration(workspaceId, integrationId, {})).rejects.toThrow(
       BadGatewayException,
     );
+  });
+
+  it('rejects webhook integrations targeting blocked addresses with 422 on POST and PATCH (no write performed)', async () => {
+    const workspaceId = randomUUID();
+    ssrfResolveMock.mockRejectedValue(
+      new SsrfViolationError('BLOCKED_ADDRESS', 'resolves to a blocked address', {
+        hostname: 'evil.example',
+        blockedAddress: '169.254.169.254',
+      }),
+    );
+
+    await expect(
+      service.createIntegration(workspaceId, {
+        name: 'Metadata',
+        channel: IntegrationChannel.WEBHOOK,
+        provider: IntegrationProvider.CUSTOM_WEBHOOK,
+        credentials: { url: 'http://evil.example/latest/meta-data' },
+      }),
+    ).rejects.toBeInstanceOf(UnprocessableEntityException);
+    expect(integrationCreateMock).not.toHaveBeenCalled();
+
+    const integrationId = randomUUID();
+    integrationFindFirstMock.mockResolvedValueOnce({
+      id: integrationId,
+      provider: IntegrationProvider.CUSTOM_WEBHOOK,
+    });
+    await expect(
+      service.updateIntegration(workspaceId, integrationId, {
+        credentials: { url: 'http://evil.example/hook' },
+      }),
+    ).rejects.toBeInstanceOf(UnprocessableEntityException);
+    expect(integrationUpdateMock).not.toHaveBeenCalled();
+  });
+
+  it('updates integrations: re-validates and re-encrypts credentials, scopes lookups to the workspace, 404 otherwise', async () => {
+    const workspaceId = randomUUID();
+    const integrationId = randomUUID();
+
+    integrationFindFirstMock.mockResolvedValueOnce(null);
+    await expect(
+      service.updateIntegration(workspaceId, integrationId, { name: 'x' }),
+    ).rejects.toBeInstanceOf(NotFoundException);
+
+    integrationFindFirstMock.mockResolvedValueOnce({
+      id: integrationId,
+      provider: IntegrationProvider.CUSTOM_WEBHOOK,
+    });
+    integrationUpdateMock.mockResolvedValueOnce({ id: integrationId, name: 'Renamed' });
+
+    await service.updateIntegration(workspaceId, integrationId, {
+      name: '  Renamed  ',
+      isActive: false,
+      credentials: { url: 'https://hooks.client.example/new' },
+    });
+
+    expect(integrationFindFirstMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ where: { id: integrationId, workspaceId } }),
+    );
+    expect(ssrfResolveMock).toHaveBeenCalledWith('https://hooks.client.example/new');
+    const updateArgs = integrationUpdateMock.mock.calls[0]![0] as {
+      data: Record<string, unknown>;
+    };
+    expect(updateArgs.data['name']).toBe('Renamed');
+    expect(updateArgs.data['isActive']).toBe(false);
+    expect(typeof updateArgs.data['encryptedCredentials']).toBe('string');
+    expect(typeof updateArgs.data['iv']).toBe('string');
+    expect(typeof updateArgs.data['authTag']).toBe('string');
   });
 
   it('validates CreateIntegrationDto and TestIntegrationDto class-validator constraints', async () => {

@@ -23,6 +23,7 @@ import {
   EventDirection,
   InboundProviderType,
 } from '../../generated/prisma/enums.js';
+import { DeliveryQuotaService } from '../billing/delivery-quota.service.js';
 import type { CreateInboundSourceDto } from './dto/create-inbound-source.dto.js';
 import {
   type InboundHeadersMap,
@@ -188,14 +189,18 @@ export class InboundService {
   readonly #cryptoService: CryptoService;
   readonly #deliveriesQueue: Queue<DeliveryJobPayload, unknown, string>;
 
+  readonly #quotaService: DeliveryQuotaService;
+
   constructor(
     prismaService: PrismaService,
     cryptoService: CryptoService,
     @InjectQueue(DELIVERIES_QUEUE) deliveriesQueue: Queue<DeliveryJobPayload, unknown, string>,
+    quotaService: DeliveryQuotaService,
   ) {
     this.#prismaService = prismaService;
     this.#cryptoService = cryptoService;
     this.#deliveriesQueue = deliveriesQueue;
+    this.#quotaService = quotaService;
   }
 
   async createSource(
@@ -477,6 +482,8 @@ export class InboundService {
     const eventName = resolveInboundEventName(source.providerType, input.headers, payload);
     const initialStatus = source.isPaused ? DeliveryStatus.PAUSED : DeliveryStatus.PENDING;
 
+    const reservation = await this.#quotaService.reserveOrThrow(source.workspaceId, 1);
+
     const { createdEvent, createdDelivery } = await this.#prismaService.$transaction(
       async (tx) => {
         const event = await tx.event.create({
@@ -511,7 +518,10 @@ export class InboundService {
           createdDelivery: delivery,
         };
       },
-    );
+    ).catch(async (error: unknown) => {
+      await this.#quotaService.release(reservation);
+      throw error;
+    });
 
     if (!source.isPaused) {
       await this.#deliveriesQueue.add(

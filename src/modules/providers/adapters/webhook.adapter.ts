@@ -1,11 +1,19 @@
 import { Injectable } from '@nestjs/common';
 import { performance } from 'node:perf_hooks';
 import { CryptoService } from '../../../common/crypto/crypto.service.js';
+import { PinnedHttpClient, type PinnedHttpResponse } from '../../../common/security/pinned-http.client.js';
+import {
+  SsrfGuard,
+  SsrfResolutionError,
+  SsrfViolationError,
+  type ValidatedTarget,
+} from '../../../common/security/ssrf-guard.js';
 import { IntegrationChannel, IntegrationProvider } from '../../../generated/prisma/enums.js';
 import {
   isRetryableStatusCode,
   ProviderConfigurationError,
   ProviderDeliveryError,
+  ProviderSsrfBlockedError,
   redactSecretsFromText,
 } from '../errors/provider-delivery.error.js';
 import {
@@ -42,10 +50,14 @@ export class WebhookAdapter extends NotificationProvider {
   override readonly channel = IntegrationChannel.WEBHOOK;
 
   readonly #cryptoService: CryptoService;
+  readonly #ssrfGuard: SsrfGuard;
+  readonly #httpClient: PinnedHttpClient;
 
-  constructor(cryptoService: CryptoService) {
+  constructor(cryptoService: CryptoService, ssrfGuard: SsrfGuard, httpClient: PinnedHttpClient) {
     super();
     this.#cryptoService = cryptoService;
+    this.#ssrfGuard = ssrfGuard;
+    this.#httpClient = httpClient;
   }
 
   override async send(request: ProviderSendRequest): Promise<ProviderSendResult> {
@@ -93,10 +105,12 @@ export class WebhookAdapter extends NotificationProvider {
 
     const startedAt = performance.now();
 
-    let response: Response;
+    const validatedTarget = await this.#validateTarget(targetUrl, startedAt);
+
+    let response: PinnedHttpResponse;
     try {
-      response = await fetch(targetUrl, {
-        method: 'POST',
+      response = await this.#httpClient.post({
+        target: validatedTarget,
         headers,
         body: rawBody,
         signal: AbortSignal.timeout(DEFAULT_PROVIDER_TIMEOUT_MS),
@@ -115,15 +129,16 @@ export class WebhookAdapter extends NotificationProvider {
       });
     }
 
-    const responseBody = await response.text();
+    const responseBody = response.body;
     const durationMs = Math.round(performance.now() - startedAt);
+    const statusCode = response.statusCode;
 
-    if (!response.ok) {
+    if (statusCode < 200 || statusCode > 299) {
       throw new ProviderDeliveryError({
         provider: this.provider,
-        message: `Webhook endpoint responded with HTTP ${response.status}`,
-        retryable: isRetryableStatusCode(response.status),
-        statusCode: response.status,
+        message: `Webhook endpoint responded with HTTP ${statusCode}`,
+        retryable: isRetryableStatusCode(statusCode),
+        statusCode,
         responseBody,
         durationMs,
       });
@@ -131,10 +146,36 @@ export class WebhookAdapter extends NotificationProvider {
 
     return {
       provider: this.provider,
-      statusCode: response.status,
+      statusCode,
       responseBody,
       durationMs,
     };
+  }
+
+  async #validateTarget(targetUrl: string, startedAt: number): Promise<ValidatedTarget> {
+    try {
+      return await this.#ssrfGuard.resolveAndValidate(targetUrl);
+    } catch (error: unknown) {
+      if (error instanceof SsrfViolationError) {
+        throw new ProviderSsrfBlockedError(this.provider, `Webhook target blocked: ${error.message}`, {
+          reason: error.reason,
+          hostname: error.hostname,
+          blockedAddress: error.blockedAddress,
+        });
+      }
+      if (error instanceof SsrfResolutionError) {
+        throw new ProviderDeliveryError({
+          provider: this.provider,
+          message: `Webhook request failed: ${error.message}`,
+          retryable: true,
+          statusCode: null,
+          responseBody: null,
+          durationMs: Math.round(performance.now() - startedAt),
+          cause: error,
+        });
+      }
+      throw error;
+    }
   }
 
   override async testConnection(

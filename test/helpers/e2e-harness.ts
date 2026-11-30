@@ -47,6 +47,8 @@ export async function startE2eEnvironment(options?: {
   const redisUrl = redisContainer.getConnectionUrl();
 
   process.env['NODE_ENV'] = 'test';
+  // The local webhook sink listens on loopback; the SSRF address block-list must be bypassed for E2E only.
+  process.env['ALLOW_PRIVATE_WEBHOOK_TARGETS'] = 'true';
   process.env['PORT'] = '3000';
   process.env['POSTGRES_URL'] = postgresUrl;
   process.env['REDIS_URL'] = redisUrl;

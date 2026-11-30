@@ -2,11 +2,18 @@ import { ConfigService } from '@nestjs/config';
 import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CryptoService } from '../../../common/crypto/crypto.service.js';
+import type { PinnedHttpClient } from '../../../common/security/pinned-http.client.js';
+import {
+  type SsrfGuard,
+  SsrfResolutionError,
+  SsrfViolationError,
+} from '../../../common/security/ssrf-guard.js';
 import type { EnvConfig } from '../../../config/env.validation.js';
 import { IntegrationChannel, IntegrationProvider } from '../../../generated/prisma/enums.js';
 import {
   ProviderConfigurationError,
   ProviderDeliveryError,
+  ProviderSsrfBlockedError,
 } from '../errors/provider-delivery.error.js';
 import { DEFAULT_PROVIDER_TIMEOUT_MS } from '../interfaces/notification-provider.interface.js';
 import { WebhookAdapter } from './webhook.adapter.js';
@@ -15,6 +22,8 @@ describe('WebhookAdapter', () => {
   let cryptoService: CryptoService;
   let adapter: WebhookAdapter;
   let workspaceSigningSecret: string;
+  let resolveAndValidate: ReturnType<typeof vi.fn>;
+  let post: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     const masterKeyHex = randomBytes(32).toString('hex');
@@ -27,7 +36,16 @@ describe('WebhookAdapter', () => {
     } as unknown as ConfigService<EnvConfig, true>;
 
     cryptoService = new CryptoService(configService);
-    adapter = new WebhookAdapter(cryptoService);
+    resolveAndValidate = vi.fn(async (candidate: string) => {
+      const url = new URL(candidate);
+      return { url, hostname: url.hostname, addresses: [{ address: '93.184.216.34', family: 4 }] };
+    });
+    post = vi.fn();
+    adapter = new WebhookAdapter(
+      cryptoService,
+      { resolveAndValidate } as unknown as SsrfGuard,
+      { post } as unknown as PinnedHttpClient,
+    );
   });
 
   afterEach(() => {
@@ -39,9 +57,7 @@ describe('WebhookAdapter', () => {
     expect(adapter.channel).toBe(IntegrationChannel.WEBHOOK);
 
     const timeoutSpy = vi.spyOn(AbortSignal, 'timeout');
-    const fetchSpy = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(new Response('{"received":true}', { status: 200 }));
+    post.mockResolvedValueOnce({ statusCode: 200, body: '{"received":true}' });
 
     const fixedTimestamp = Math.floor(Date.now() / 1000);
     const jsonBody = JSON.stringify({ event: 'order.paid', orderId: 'ord_99' });
@@ -64,15 +80,23 @@ describe('WebhookAdapter', () => {
 
     expect(timeoutSpy).toHaveBeenCalledWith(DEFAULT_PROVIDER_TIMEOUT_MS);
     expect(DEFAULT_PROVIDER_TIMEOUT_MS).toBe(10_000);
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(resolveAndValidate).toHaveBeenCalledWith('https://hooks.client.example/kestrel');
+    expect(post).toHaveBeenCalledTimes(1);
 
-    const [calledUrl, init] = fetchSpy.mock.calls[0]!;
-    expect(calledUrl).toBe('https://hooks.client.example/kestrel');
-    expect(init?.method).toBe('POST');
-    expect(init?.body).toBe(jsonBody);
-    expect(init?.signal).toBeInstanceOf(AbortSignal);
+    const [init] = post.mock.calls[0]! as [
+      {
+        target: { url: URL; addresses: readonly { address: string }[] };
+        body: string;
+        signal: AbortSignal;
+        headers: Record<string, string>;
+      },
+    ];
+    expect(init.target.url.href).toBe('https://hooks.client.example/kestrel');
+    expect(init.target.addresses[0]?.address).toBe('93.184.216.34');
+    expect(init.body).toBe(jsonBody);
+    expect(init.signal).toBeInstanceOf(AbortSignal);
 
-    const headers = init?.headers as Record<string, string>;
+    const headers = init.headers;
     expect(headers['Content-Type']).toBe('application/json');
     expect(headers['X-Custom-Source']).toBe('checkout');
     expect(headers['X-KestrelMQ-Timestamp']).toBe(String(fixedTimestamp));
@@ -113,9 +137,7 @@ describe('WebhookAdapter', () => {
     ).rejects.toThrow(ProviderConfigurationError);
 
     // 404 -> non-retryable ProviderDeliveryError
-    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      new Response('Not Found', { status: 404 }),
-    );
+    post.mockResolvedValueOnce({ statusCode: 404, body: 'Not Found' });
     await expect(
       adapter.send({
         credentials: { url: 'https://hooks.client.example/missing' },
@@ -130,9 +152,7 @@ describe('WebhookAdapter', () => {
     });
 
     // 503 -> retryable ProviderDeliveryError
-    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      new Response('Service Unavailable', { status: 503 }),
-    );
+    post.mockResolvedValueOnce({ statusCode: 503, body: 'Service Unavailable' });
     await expect(
       adapter.send({
         credentials: { url: 'https://hooks.client.example/flaky' },
@@ -146,7 +166,7 @@ describe('WebhookAdapter', () => {
     });
 
     // Timeout / network rejection -> retryable ProviderDeliveryError with null statusCode
-    vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(
+    post.mockRejectedValueOnce(
       new DOMException('The operation was aborted due to timeout', 'TimeoutError'),
     );
     let caughtError: unknown;
@@ -161,5 +181,50 @@ describe('WebhookAdapter', () => {
     expect(caughtError).toBeInstanceOf(ProviderDeliveryError);
     expect((caughtError as ProviderDeliveryError).retryable).toBe(true);
     expect((caughtError as ProviderDeliveryError).statusCode).toBeNull();
+  });
+
+  it('fails terminally with ProviderSsrfBlockedError and never opens a socket when the SSRF guard rejects the target', async () => {
+    resolveAndValidate.mockRejectedValueOnce(
+      new SsrfViolationError('BLOCKED_ADDRESS', 'resolves to a blocked address', {
+        hostname: 'metadata.evil.example',
+        blockedAddress: '169.254.169.254',
+      }),
+    );
+
+    await expect(
+      adapter.send({
+        credentials: { url: 'https://metadata.evil.example/hook' },
+        content: { body: '{}' },
+        metadata: { workspaceSigningSecret },
+      }),
+    ).rejects.toMatchObject({
+      name: 'ProviderSsrfBlockedError',
+      reason: 'BLOCKED_ADDRESS',
+      blockedAddress: '169.254.169.254',
+    });
+    expect(post).not.toHaveBeenCalled();
+
+    resolveAndValidate.mockRejectedValueOnce(new SsrfViolationError('INVALID_URL', 'bad'));
+    await expect(
+      adapter.send({
+        credentials: { url: 'https://x.example/hook' },
+        content: { body: '{}' },
+        metadata: { workspaceSigningSecret },
+      }),
+    ).rejects.toBeInstanceOf(ProviderSsrfBlockedError);
+    expect(ProviderSsrfBlockedError.prototype).toBeInstanceOf(ProviderConfigurationError);
+  });
+
+  it('treats DNS resolution failures as retryable delivery errors', async () => {
+    resolveAndValidate.mockRejectedValueOnce(new SsrfResolutionError('nx.example'));
+
+    await expect(
+      adapter.send({
+        credentials: { url: 'https://nx.example/hook' },
+        content: { body: '{}' },
+        metadata: { workspaceSigningSecret },
+      }),
+    ).rejects.toMatchObject({ name: 'ProviderDeliveryError', retryable: true, statusCode: null });
+    expect(post).not.toHaveBeenCalled();
   });
 });

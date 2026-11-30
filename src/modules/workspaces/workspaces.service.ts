@@ -19,6 +19,11 @@ import { PrismaService } from '../../common/prisma/prisma.service.js';
 import { RedisService } from '../../common/redis/redis.service.js';
 import type { BillingMode, EnvConfig } from '../../config/env.validation.js';
 import { type WorkspacePlan, WorkspaceRole } from '../../generated/prisma/enums.js';
+import {
+  DeliveryQuotaService,
+  type QuotaState,
+  type WorkspaceQuotaUsage,
+} from '../billing/delivery-quota.service.js';
 import type { AddWorkspaceMemberDto } from './dto/add-workspace-member.dto.js';
 import type { CreateApiKeyDto } from './dto/create-api-key.dto.js';
 import type { CreateWorkspaceDto } from './dto/create-workspace.dto.js';
@@ -36,6 +41,23 @@ export interface WorkspaceResponse {
   readonly canSelfManagePlan: boolean;
   readonly createdAt: Date;
   readonly updatedAt: Date;
+}
+
+export interface WorkspaceDetailsResponse extends WorkspaceResponse {
+  readonly quotaState: QuotaState;
+  readonly overageCount: number;
+  /** Exact current-period delivery count from `DeliveryQuotaService`. */
+  readonly monthlyDeliveriesUsed: number;
+}
+
+export interface WorkspaceUsageResponse extends WorkspaceQuotaUsage {
+  readonly workspaceId: string;
+  readonly plan: WorkspacePlan;
+  readonly billingMode: BillingMode;
+  /** Included monthly deliveries for the plan (alias of `limit`). */
+  readonly monthlyDeliveries: number;
+  readonly currentUsage: number;
+  readonly monthlyDeliveriesUsed: number;
 }
 
 export interface CreatedWorkspaceResponse extends WorkspaceResponse {
@@ -115,21 +137,24 @@ export class WorkspacesService {
   readonly #redisService: RedisService;
   readonly #rateLimitConfig: PlanRateLimitConfig;
   readonly #billingMode: BillingMode;
+  readonly #quotaService: DeliveryQuotaService;
 
   constructor(
     prismaService: PrismaService,
     cryptoService: CryptoService,
     redisService: RedisService,
     configService: ConfigService<EnvConfig, true>,
+    quotaService: DeliveryQuotaService,
   ) {
     this.#prismaService = prismaService;
     this.#cryptoService = cryptoService;
     this.#redisService = redisService;
+    this.#quotaService = quotaService;
     this.#rateLimitConfig = readPlanRateLimitConfig(configService);
     this.#billingMode = configService.get('BILLING_MODE', { infer: true });
   }
 
-  async getWorkspace(workspaceId: string): Promise<WorkspaceResponse> {
+  async getWorkspace(workspaceId: string): Promise<WorkspaceDetailsResponse> {
     const workspace = await this.#prismaService.workspace.findUnique({
       where: { id: workspaceId },
       select: WORKSPACE_RECORD_SELECT,
@@ -139,7 +164,13 @@ export class WorkspacesService {
       throw new NotFoundException('Workspace not found');
     }
 
-    return this.#toWorkspaceResponse(workspace);
+    const usage = await this.#quotaService.getUsage(workspace.id, workspace.plan);
+    return {
+      ...this.#toWorkspaceResponse(workspace),
+      quotaState: usage.quotaState,
+      overageCount: usage.overageCount,
+      monthlyDeliveriesUsed: usage.count,
+    };
   }
 
   /**
@@ -305,6 +336,28 @@ export class WorkspacesService {
       name: created.name,
       apiKey: rawKey,
       createdAt: created.createdAt,
+    };
+  }
+
+  async getWorkspaceUsage(workspaceId: string): Promise<WorkspaceUsageResponse> {
+    const workspace = await this.#prismaService.workspace.findUnique({
+      where: { id: workspaceId },
+      select: { id: true, plan: true },
+    });
+
+    if (!workspace) {
+      throw new NotFoundException('Workspace not found');
+    }
+
+    const usage = await this.#quotaService.getUsage(workspace.id, workspace.plan);
+    return {
+      ...usage,
+      workspaceId: workspace.id,
+      plan: workspace.plan,
+      billingMode: this.#billingMode,
+      monthlyDeliveries: usage.limit,
+      currentUsage: usage.count,
+      monthlyDeliveriesUsed: usage.count,
     };
   }
 

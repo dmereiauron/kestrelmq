@@ -53,10 +53,30 @@ export const envSchema = z
     RATE_LIMIT_PRO_MAX: z.coerce.number().int().positive().default(3_000),
     BILLING_MODE: z.enum(BILLING_MODES).default('self-hosted'),
     BACKOFF_SCALE_FACTOR: z.coerce.number().positive().default(1),
+    ALLOW_PRIVATE_WEBHOOK_TARGETS: z.stringbool().default(false),
+    WORKER_SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().positive().default(25_000),
+    RESEND_API_KEY: z
+      .string()
+      .trim()
+      .optional()
+      .transform((val) => (val && val.length > 0 ? val : undefined)),
+    MAIL_FROM: z
+      .string()
+      .trim()
+      .optional()
+      .transform((val) => (val && val.length > 0 ? val : undefined)),
   })
   .refine((env) => env.JWT_ACCESS_SECRET !== env.JWT_REFRESH_SECRET, {
     path: ['JWT_REFRESH_SECRET'],
     message: 'JWT_ACCESS_SECRET and JWT_REFRESH_SECRET must be distinct secrets',
+  })
+  .refine((env) => !(env.ALLOW_PRIVATE_WEBHOOK_TARGETS && env.NODE_ENV === 'production'), {
+    path: ['ALLOW_PRIVATE_WEBHOOK_TARGETS'],
+    message: 'ALLOW_PRIVATE_WEBHOOK_TARGETS=true is not permitted when NODE_ENV=production (SSRF protection)',
+  })
+  .refine((env) => env.RESEND_API_KEY === undefined || env.MAIL_FROM !== undefined, {
+    path: ['MAIL_FROM'],
+    message: 'MAIL_FROM is required when RESEND_API_KEY is set',
   })
   .refine((env) => env.COOKIE_SAMESITE !== 'none' || env.NODE_ENV === 'production', {
     path: ['COOKIE_SAMESITE'],

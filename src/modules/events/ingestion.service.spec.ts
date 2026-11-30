@@ -20,6 +20,8 @@ import {
   SchemaValidationMode,
 } from '../../generated/prisma/enums.js';
 import { type MatchedRoutingRuleRecord, RulesService } from '../rules/rules.service.js';
+import { QuotaExceededException } from '../../common/billing/quota-exceeded.exception.js';
+import type { DeliveryQuotaService } from '../billing/delivery-quota.service.js';
 import type { EventSchemasService } from '../schemas/event-schemas.service.js';
 import { BulkEventsService } from './bulk-events.service.js';
 import { IngestEventDto } from './dto/ingest-event.dto.js';
@@ -38,10 +40,30 @@ describe('IngestionService & EventsController', () => {
   let validatePayloadMock: ReturnType<typeof vi.fn>;
   let findMatchingRulesMock: MockInstance<RulesService['findMatchingRules']>;
   let addBulkMock: ReturnType<typeof vi.fn>;
+  let reserveOrThrowMock: ReturnType<typeof vi.fn>;
+  let releaseMock: ReturnType<typeof vi.fn>;
 
   let rulesService: RulesService;
   let service: IngestionService;
   let controller: EventsController;
+
+  const ruleFixture = (): MatchedRoutingRuleRecord => ({
+    id: randomUUID(),
+    workspaceId: randomUUID(),
+    eventName: 'order.paid',
+    integrationId: randomUUID(),
+    templateId: null,
+    targetOverride: null,
+    isActive: true,
+    createdAt: new Date('2026-11-27T18:00:00.000Z'),
+    integration: {
+      id: randomUUID(),
+      channel: IntegrationChannel.EMAIL,
+      provider: IntegrationProvider.MAILGUN,
+      isActive: true,
+    },
+    template: null,
+  });
 
   beforeEach(() => {
     eventCreateMock = vi.fn();
@@ -92,20 +114,66 @@ describe('IngestionService & EventsController', () => {
       addBulk: addBulkMock,
     } as unknown as Queue<DeliveryJobPayload, unknown, string>;
 
+    reserveOrThrowMock = vi.fn().mockResolvedValue({ allowed: true, delta: 1 });
+    releaseMock = vi.fn().mockResolvedValue(undefined);
+    const quotaService = {
+      reserveOrThrow: reserveOrThrowMock,
+      release: releaseMock,
+    } as unknown as DeliveryQuotaService;
+
     service = new IngestionService(
       prismaService,
       redisService,
       eventSchemasService,
       rulesService,
       deliveriesQueue,
+      quotaService,
     );
     const bulkEventsService = new BulkEventsService(
       prismaService,
       eventSchemasService,
       rulesService,
       deliveriesQueue,
+      quotaService,
     );
     controller = new EventsController(service, bulkEventsService);
+  });
+
+  it('rejects with QuotaExceededException before persisting and releases the idempotency lock when the hard cap blocks', async () => {
+    const workspaceId = randomUUID();
+    reserveOrThrowMock.mockRejectedValueOnce(
+      new QuotaExceededException({ limit: 10_000, resetEpochSec: 1_796_083_200, period: '2026-11' }),
+    );
+    findMatchingRulesMock.mockResolvedValueOnce([ruleFixture()]);
+
+    await expect(
+      service.ingestEvent(
+        workspaceId,
+        { event: 'order.paid', payload: { amount: 1 }, recipient: { email: 'a@b.co' } },
+        'idem-quota-1',
+      ),
+    ).rejects.toBeInstanceOf(QuotaExceededException);
+
+    expect(reserveOrThrowMock).toHaveBeenCalledWith(workspaceId, 1);
+    expect(eventCreateMock).not.toHaveBeenCalled();
+    expect(addBulkMock).not.toHaveBeenCalled();
+    expect(compareAndDelMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases the quota reservation when persistence fails before commit', async () => {
+    const workspaceId = randomUUID();
+    findMatchingRulesMock.mockResolvedValueOnce([ruleFixture()]);
+    transactionMock.mockRejectedValueOnce(new Error('db down'));
+
+    await expect(
+      service.ingestEvent(workspaceId, {
+        event: 'order.paid',
+        payload: {},
+        recipient: { email: 'a@b.co' },
+      }),
+    ).rejects.toThrow('db down');
+
+    expect(releaseMock).toHaveBeenCalledTimes(1);
   });
 
   it('ingests an event, fans out matching routing rules transactionally, enqueues BullMQ jobs, and responds 202 Accepted', async () => {

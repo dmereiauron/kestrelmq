@@ -25,6 +25,7 @@ import { IntegrationsService } from '../integrations/integrations.service.js';
 import {
   ProviderConfigurationError,
   ProviderDeliveryError,
+  ProviderSsrfBlockedError,
 } from '../providers/errors/provider-delivery.error.js';
 import { ProviderFactory } from '../providers/provider.factory.js';
 import type { ProviderCredentials } from '../providers/schemas/provider-credentials.schema.js';
@@ -277,6 +278,20 @@ export class DeliveryProcessor extends WorkerHost {
 
       const fallbackDurationMs = Math.max(0, Math.round(performance.now() - startedAt));
       const classified = classifyDeliveryError(error, fallbackDurationMs);
+      if (error instanceof ProviderSsrfBlockedError) {
+        this.#logger.warn(
+          JSON.stringify({
+            audit: 'ssrf.delivery_blocked',
+            deliveryId: delivery.id,
+            workspaceId: delivery.workspaceId,
+            eventId: delivery.eventId,
+            reason: error.reason,
+            hostname: error.hostname,
+            blockedAddress: error.blockedAddress,
+            attemptNumber,
+          }),
+        );
+      }
       const safeRequestPayload = toSafePrismaJsonObject(requestSnapshot);
 
       if (!classified.retryable) {

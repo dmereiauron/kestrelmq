@@ -25,6 +25,10 @@ import {
   type MatchedRoutingRuleRecord,
   RulesService,
 } from '../rules/rules.service.js';
+import {
+  DeliveryQuotaService,
+  type QuotaReservation,
+} from '../billing/delivery-quota.service.js';
 import { EventSchemasService } from '../schemas/event-schemas.service.js';
 import {
   CsvHeaderValidationError,
@@ -128,17 +132,20 @@ export class BulkEventsService {
   readonly #eventSchemasService: EventSchemasService;
   readonly #rulesService: RulesService;
   readonly #deliveriesQueue: Queue<DeliveryJobPayload, unknown, string>;
+  readonly #quotaService: DeliveryQuotaService;
 
   constructor(
     prismaService: PrismaService,
     eventSchemasService: EventSchemasService,
     rulesService: RulesService,
     @InjectQueue(DELIVERIES_QUEUE) deliveriesQueue: Queue<DeliveryJobPayload, unknown, string>,
+    quotaService: DeliveryQuotaService,
   ) {
     this.#prismaService = prismaService;
     this.#eventSchemasService = eventSchemasService;
     this.#rulesService = rulesService;
     this.#deliveriesQueue = deliveriesQueue;
+    this.#quotaService = quotaService;
   }
 
   async ingestMultipartStream(
@@ -548,6 +555,7 @@ export class BulkEventsService {
       await this.#getCandidateRulesForEvent(workspaceId, eventName, rulesCache);
     }
 
+    const held: { reservation: QuotaReservation | null } = { reservation: null };
     const txResult = await this.#prismaService.$transaction(async (tx) => {
       const existingDbKeySet = new Set<string>();
       if (candidateDbKeys.length > 0) {
@@ -638,6 +646,13 @@ export class BulkEventsService {
         }
       }
 
+      if (deliveryCreates.length > 0) {
+        held.reservation = await this.#quotaService.reserveOrThrow(
+          workspaceId,
+          deliveryCreates.length,
+        );
+      }
+
       if (eventCreates.length > 0) {
         await tx.event.createMany({ data: eventCreates });
       }
@@ -651,6 +666,11 @@ export class BulkEventsService {
         dbDuplicatesCount,
         jobsToEnqueue,
       };
+    }).catch(async (error: unknown) => {
+      if (held.reservation !== null) {
+        await this.#quotaService.release(held.reservation);
+      }
+      throw error;
     });
 
     if (txResult.jobsToEnqueue.length > 0) {

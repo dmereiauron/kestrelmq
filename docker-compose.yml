@@ -42,6 +42,8 @@ services:
     image: kestrelmq:latest
     profiles: ["prod", "full"]
     restart: unless-stopped
+    # Must exceed WORKER_SHUTDOWN_TIMEOUT_MS (default 25000) so in-flight deliveries drain before SIGKILL.
+    stop_grace_period: 30s
     depends_on:
       postgres:
         condition: service_healthy

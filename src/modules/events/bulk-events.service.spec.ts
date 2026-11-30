@@ -11,6 +11,7 @@ import {
   SchemaValidationMode,
 } from '../../generated/prisma/enums.js';
 import { type MatchedRoutingRuleRecord, RulesService } from '../rules/rules.service.js';
+import type { DeliveryQuotaService } from '../billing/delivery-quota.service.js';
 import type { EventSchemasService } from '../schemas/event-schemas.service.js';
 import { BulkEventsService } from './bulk-events.service.js';
 
@@ -124,6 +125,10 @@ function createHarness(options?: {
     { validatePayload } as unknown as EventSchemasService,
     rulesService,
     { addBulk } as unknown as Queue<DeliveryJobPayload, unknown, string>,
+    {
+      reserveOrThrow: vi.fn().mockResolvedValue({ allowed: true, delta: 1 }),
+      release: vi.fn().mockResolvedValue(undefined),
+    } as unknown as DeliveryQuotaService,
   );
 
   return {

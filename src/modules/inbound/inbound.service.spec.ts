@@ -28,6 +28,7 @@ import {
   InboundProviderType,
   WorkspaceRole,
 } from '../../generated/prisma/enums.js';
+import type { DeliveryQuotaService } from '../billing/delivery-quota.service.js';
 import { CreateInboundSourceDto } from './dto/create-inbound-source.dto.js';
 import { InboundGatewayController } from './inbound-gateway.controller.js';
 import { InboundSourcesController } from './inbound-sources.controller.js';
@@ -105,7 +106,10 @@ describe('InboundService, InboundSourcesController & InboundGatewayController', 
       addBulk: queueAddBulkMock,
     } as unknown as Queue<DeliveryJobPayload, unknown, string>;
 
-    service = new InboundService(prismaService, cryptoService, deliveriesQueue);
+    service = new InboundService(prismaService, cryptoService, deliveriesQueue, {
+      reserveOrThrow: vi.fn().mockResolvedValue({ allowed: true, delta: 1 }),
+      release: vi.fn().mockResolvedValue(undefined),
+    } as unknown as DeliveryQuotaService);
     sourcesController = new InboundSourcesController(service);
     gatewayController = new InboundGatewayController(service);
   });

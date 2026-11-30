@@ -33,7 +33,9 @@ import {
   type CreatedWorkspaceResponse,
   type RotatedWebhookSecretResponse,
   type WorkspaceMemberResponse,
+  type WorkspaceDetailsResponse,
   type WorkspaceResponse,
+  type WorkspaceUsageResponse,
   WorkspacesService,
 } from './workspaces.service.js';
 
@@ -69,8 +71,23 @@ export class WorkspacesController {
   @ApiOkResponse({ description: 'Workspace with plan entitlements' })
   @ApiResponse({ status: 403, description: 'Forbidden', type: ProblemDetailsDto })
   @ApiResponse({ status: 404, description: 'Workspace not found', type: ProblemDetailsDto })
-  async getWorkspace(@Param('id', ParseUUIDPipe) workspaceId: string): Promise<WorkspaceResponse> {
+  async getWorkspace(@Param('id', ParseUUIDPipe) workspaceId: string): Promise<WorkspaceDetailsResponse> {
     return this.#workspacesService.getWorkspace(workspaceId);
+  }
+
+  @Get(':id/usage')
+  @UseGuards(RolesGuard)
+  @Roles(WorkspaceRole.OWNER, WorkspaceRole.ADMIN, WorkspaceRole.VIEWER)
+  @ApiOperation({
+    summary: 'Get current-month delivery usage, plan limit, quota state and overage count',
+  })
+  @ApiOkResponse({ description: 'Monthly usage with quotaState (OK|WARNING|EXCEEDED|OVERAGE|UNLIMITED)' })
+  @ApiResponse({ status: 403, description: 'Forbidden', type: ProblemDetailsDto })
+  @ApiResponse({ status: 404, description: 'Workspace not found', type: ProblemDetailsDto })
+  async getWorkspaceUsage(
+    @Param('id', ParseUUIDPipe) workspaceId: string,
+  ): Promise<WorkspaceUsageResponse> {
+    return this.#workspacesService.getWorkspaceUsage(workspaceId);
   }
 
   @Patch(':id')

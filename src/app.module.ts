@@ -14,11 +14,13 @@ import { RequestContextMiddleware } from './common/middleware/request-context.mi
 import { PrismaModule } from './common/prisma/prisma.module.js';
 import { QueueModule } from './common/queue/queue.module.js';
 import { RedisModule } from './common/redis/redis.module.js';
+import { SecurityModule } from './common/security/security.module.js';
 import { validateEnv } from './config/env.validation.js';
 import { AnalyticsModule } from './modules/analytics/analytics.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { DeliveriesModule } from './modules/deliveries/deliveries.module.js';
 import { EventsModule } from './modules/events/events.module.js';
+import { BillingModule } from './modules/billing/billing.module.js';
 import { HealthModule } from './modules/health/health.module.js';
 import { InboundModule } from './modules/inbound/inbound.module.js';
 import { IntegrationsModule } from './modules/integrations/integrations.module.js';
@@ -40,6 +42,8 @@ import { WorkspacesModule } from './modules/workspaces/workspaces.module.js';
     RedisModule,
     QueueModule,
     CryptoModule,
+    SecurityModule,
+    BillingModule,
     HealthModule,
     AuthModule,
     WorkspacesModule,

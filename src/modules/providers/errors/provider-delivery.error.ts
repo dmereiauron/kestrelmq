@@ -25,6 +25,29 @@ export class ProviderConfigurationError extends Error {
   }
 }
 
+/** Outbound target rejected by the SSRF guard. Terminal: never retried. */
+export class ProviderSsrfBlockedError extends ProviderConfigurationError {
+  readonly reason: string;
+  readonly hostname: string | null;
+  readonly blockedAddress: string | null;
+
+  constructor(
+    provider: IntegrationProvider,
+    message: string,
+    details: {
+      readonly reason: string;
+      readonly hostname: string | null;
+      readonly blockedAddress: string | null;
+    },
+  ) {
+    super(provider, message);
+    this.name = 'ProviderSsrfBlockedError';
+    this.reason = details.reason;
+    this.hostname = details.hostname;
+    this.blockedAddress = details.blockedAddress;
+  }
+}
+
 export interface ProviderDeliveryErrorOptions {
   readonly provider: IntegrationProvider;
   readonly message: string;

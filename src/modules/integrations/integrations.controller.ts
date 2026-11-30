@@ -7,6 +7,7 @@ import {
   HttpStatus,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
   UseGuards,
 } from '@nestjs/common';
@@ -26,6 +27,7 @@ import { ProblemDetailsDto } from '../../common/swagger/problem-details.dto.js';
 import { WorkspaceRole } from '../../generated/prisma/enums.js';
 import { CreateIntegrationDto } from './dto/create-integration.dto.js';
 import { TestIntegrationDto } from './dto/test-integration.dto.js';
+import { UpdateIntegrationDto } from './dto/update-integration.dto.js';
 import {
   type IntegrationResponse,
   IntegrationsService,
@@ -48,11 +50,34 @@ export class IntegrationsController {
   @ApiOperation({ summary: 'Create an external provider integration (AES-256-GCM encrypted)' })
   @ApiResponse({ status: 201, description: 'Integration created (credentials redacted)' })
   @ApiResponse({ status: 400, description: 'Invalid provider credentials', type: ProblemDetailsDto })
+  @ApiResponse({
+    status: 422,
+    description: 'Webhook URL targets a blocked (private/loopback/metadata) address',
+    type: ProblemDetailsDto,
+  })
   async createIntegration(
     @CurrentWorkspaceId() workspaceId: string,
     @Body() dto: CreateIntegrationDto,
   ): Promise<IntegrationResponse> {
     return this.#integrationsService.createIntegration(workspaceId, dto);
+  }
+
+  @Patch(':id')
+  @Roles(WorkspaceRole.OWNER, WorkspaceRole.ADMIN)
+  @ApiOperation({ summary: 'Update integration name, active flag, and/or credentials' })
+  @ApiOkResponse({ description: 'Updated integration (credentials redacted)' })
+  @ApiResponse({ status: 404, description: 'Integration not found', type: ProblemDetailsDto })
+  @ApiResponse({
+    status: 422,
+    description: 'Webhook URL targets a blocked (private/loopback/metadata) address',
+    type: ProblemDetailsDto,
+  })
+  async updateIntegration(
+    @CurrentWorkspaceId() workspaceId: string,
+    @Param('id', ParseUUIDPipe) integrationId: string,
+    @Body() dto: UpdateIntegrationDto,
+  ): Promise<IntegrationResponse> {
+    return this.#integrationsService.updateIntegration(workspaceId, integrationId, dto);
   }
 
   @Get()
