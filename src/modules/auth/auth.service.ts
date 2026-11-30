@@ -17,6 +17,7 @@ import type {
   AuthTokenResponse,
   JwtAccessPayload,
   JwtRefreshPayload,
+  MeProfile,
   PublicUserProfile,
   SessionStatus,
 } from './interfaces/jwt-payload.interface.js';
@@ -280,6 +281,35 @@ export class AuthService {
       return { authenticated: false };
     }
     return { authenticated: true, user: { id: user.id, email: user.email, name: user.fullName } };
+  }
+
+  async getMe(userId: string): Promise<MeProfile> {
+    const user = await this.#prismaService.user.findUnique({
+      where: { id: userId },
+      select: {
+        id: true,
+        email: true,
+        fullName: true,
+        workspaceMembers: {
+          orderBy: { createdAt: 'asc' },
+          select: { role: true, workspace: { select: { id: true, name: true, slug: true } } },
+        },
+      },
+    });
+    if (!user) {
+      throw new UnauthorizedException('User no longer exists');
+    }
+    return {
+      id: user.id,
+      email: user.email,
+      name: user.fullName,
+      workspaces: user.workspaceMembers.map((m) => ({
+        id: m.workspace.id,
+        name: m.workspace.name,
+        slug: m.workspace.slug,
+        role: m.role,
+      })),
+    };
   }
 
   async #issueInitialSession(user: PublicUserProfile): Promise<AuthTokenResponse> {

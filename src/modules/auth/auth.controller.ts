@@ -8,6 +8,7 @@ import {
   Post,
   Req,
   Res,
+  UseGuards,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
@@ -23,7 +24,10 @@ import {
   REFRESH_COOKIE_NAME,
   readCookie,
 } from '../../common/auth/cookies.js';
+import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
 import { Public } from '../../common/decorators/public.decorator.js';
+import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
+import type { AuthenticatedUser } from '../../common/interfaces/authenticated-request.interface.js';
 import { SWAGGER_BEARER_AUTH } from '../../common/swagger/api-workspace-header.decorator.js';
 import { ProblemDetailsDto } from '../../common/swagger/problem-details.dto.js';
 import { AuthCookieService } from './auth-cookie.service.js';
@@ -31,7 +35,7 @@ import { AuthService } from './auth.service.js';
 import { LoginDto } from './dto/login.dto.js';
 import { RefreshTokenDto } from './dto/refresh-token.dto.js';
 import { RegisterDto } from './dto/register.dto.js';
-import type { AuthTokenResponse, SessionStatus } from './interfaces/jwt-payload.interface.js';
+import type { AuthTokenResponse, MeProfile, SessionStatus } from './interfaces/jwt-payload.interface.js';
 
 const BEARER_PATTERN = /^Bearer\s+(\S+)$/i;
 
@@ -127,6 +131,17 @@ export class AuthController {
   @ApiOkResponse({ description: 'Session state' })
   async session(@Req() req: Request): Promise<SessionStatus> {
     return this.#authService.getSession(readCookie(req, ACCESS_COOKIE_NAME));
+  }
+
+  @Get('me')
+  @UseGuards(JwtAuthGuard)
+  @Header('Cache-Control', 'no-store')
+  @ApiBearerAuth(SWAGGER_BEARER_AUTH)
+  @ApiOperation({ summary: 'Authenticated user profile with workspace memberships' })
+  @ApiOkResponse({ description: 'User profile and workspaces' })
+  @ApiResponse({ status: 401, description: 'Unauthorized', type: ProblemDetailsDto })
+  async me(@CurrentUser() user: AuthenticatedUser): Promise<MeProfile> {
+    return this.#authService.getMe(user.userId);
   }
 }
 

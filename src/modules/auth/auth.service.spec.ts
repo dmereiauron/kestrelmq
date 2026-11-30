@@ -10,6 +10,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PrismaService } from '../../common/prisma/prisma.service.js';
 import type { RedisService } from '../../common/redis/redis.service.js';
 import type { EnvConfig } from '../../config/env.validation.js';
+import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
+import type { AuthenticatedRequest } from '../../common/interfaces/authenticated-request.interface.js';
 import { AuthCookieService } from './auth-cookie.service.js';
 import { AuthController } from './auth.controller.js';
 import { AuthService, ROTATE_REFRESH_TOKEN_LUA } from './auth.service.js';
@@ -60,9 +62,12 @@ describe('AuthService & AuthController', () => {
   let refreshSecret: string;
   let authService: AuthService;
   let authController: AuthController;
+  let guard: JwtAuthGuard;
+  let memberships: Array<{ role: string; workspace: { id: string; name: string; slug: string } }>;
 
   beforeEach(() => {
     usersById = new Map<string, StoredUser>();
+    memberships = [];
     redisStore = new Map<string, string>();
     jwtService = new JwtService();
     accessSecret = randomBytes(32).toString('hex');
@@ -73,7 +78,8 @@ describe('AuthService & AuthController', () => {
         findUnique: vi.fn(
           async ({ where }: { where: { id?: string; email?: string } }): Promise<StoredUser | null> => {
             if (where.id) {
-              return usersById.get(where.id) ?? null;
+              const found = usersById.get(where.id);
+              return found ? { ...found, workspaceMembers: memberships } : null;
             }
             if (where.email) {
               for (const u of usersById.values()) {
@@ -159,6 +165,7 @@ describe('AuthService & AuthController', () => {
     } as unknown as ConfigService<EnvConfig, true>;
 
     authService = new AuthService(prismaService, redisService, jwtService, configService);
+    guard = new JwtAuthGuard(jwtService, configService);
     authController = new AuthController(authService, new AuthCookieService(configService));
   });
 
@@ -393,6 +400,34 @@ describe('AuthService & AuthController', () => {
         authController.session(fakeReq(cookies ? { cookies } : {})),
       ).resolves.toEqual({ authenticated: false });
     }
+  });
+
+  it('GET /auth/me returns profile with workspaces for a valid kmq_access cookie and rejects missing/invalid cookies', async () => {
+    const session = await authService.register({
+      email: 'me@kestrelmq.io',
+      password: randomBytes(16).toString('hex'),
+      fullName: 'Me User',
+    });
+    const workspace = { id: randomUUID(), name: 'Acme', slug: 'acme' };
+    memberships.push({ role: 'OWNER', workspace });
+
+    const run = async (cookies?: Record<string, string>) => {
+      const request = { headers: {}, cookies } as unknown as AuthenticatedRequest;
+      const context = {
+        switchToHttp: () => ({ getRequest: () => request }),
+      } as unknown as import('@nestjs/common').ExecutionContext;
+      await guard.canActivate(context);
+      return authController.me(request.user!);
+    };
+
+    await expect(run({ kmq_access: session.accessToken })).resolves.toEqual({
+      id: session.user.id,
+      email: 'me@kestrelmq.io',
+      name: 'Me User',
+      workspaces: [{ ...workspace, role: 'OWNER' }],
+    });
+    await expect(run(undefined)).rejects.toBeInstanceOf(UnauthorizedException);
+    await expect(run({ kmq_access: 'garbage' })).rejects.toBeInstanceOf(UnauthorizedException);
   });
 
   it('validates RegisterDto, LoginDto, and RefreshTokenDto constraints via class-validator', async () => {

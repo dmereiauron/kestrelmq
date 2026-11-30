@@ -34,3 +34,15 @@ export type SessionStatus =
       readonly authenticated: true;
       readonly user: { readonly id: string; readonly email: string; readonly name: string };
     };
+
+export interface MeProfile {
+  readonly id: string;
+  readonly email: string;
+  readonly name: string;
+  readonly workspaces: ReadonlyArray<{
+    readonly id: string;
+    readonly name: string;
+    readonly slug: string;
+    readonly role: string;
+  }>;
+}
