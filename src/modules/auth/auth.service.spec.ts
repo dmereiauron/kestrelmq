@@ -27,6 +27,15 @@ interface StoredUser {
   createdAt: Date;
 }
 
+interface StoredMembership {
+  role: string;
+  workspace: { id: string; name: string; slug: string };
+}
+
+interface StoredUserWithMemberships extends StoredUser {
+  workspaceMembers: StoredMembership[];
+}
+
 interface CookieCall {
   readonly name: string;
   readonly value?: string;
@@ -63,7 +72,7 @@ describe('AuthService & AuthController', () => {
   let authService: AuthService;
   let authController: AuthController;
   let guard: JwtAuthGuard;
-  let memberships: Array<{ role: string; workspace: { id: string; name: string; slug: string } }>;
+  let memberships: StoredMembership[];
 
   beforeEach(() => {
     usersById = new Map<string, StoredUser>();
@@ -76,7 +85,11 @@ describe('AuthService & AuthController', () => {
     const prismaService = {
       user: {
         findUnique: vi.fn(
-          async ({ where }: { where: { id?: string; email?: string } }): Promise<StoredUser | null> => {
+          async ({
+            where,
+          }: {
+            where: { id?: string; email?: string };
+          }): Promise<StoredUser | StoredUserWithMemberships | null> => {
             if (where.id) {
               const found = usersById.get(where.id);
               return found ? { ...found, workspaceMembers: memberships } : null;
