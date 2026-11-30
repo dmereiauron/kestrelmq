@@ -61,20 +61,18 @@ describe('RetentionProcessor', () => {
     );
   });
 
-  it('purges expired delivery_attempts per plan retention window (FREE 7d, PRO 30d, ENTERPRISE 90d) in bounded batches', async () => {
+  it('purges expired delivery_attempts per plan retention window (FREE 7d, PRO 30d) in bounded batches', async () => {
     const { processor, findMany, deleteMany } = createHarness();
     const fixedNow = Date.parse('2026-11-27T03:00:00.000Z');
 
     // FREE: 5 expired rows across 3 batches of size 2 ([2, 2, 1])
     // PRO: 2 expired rows across 2 batches ([2, 0])
-    // ENTERPRISE: 1 expired row ([1])
     findMany
       .mockResolvedValueOnce([{ id: 'f-1' }, { id: 'f-2' }])
       .mockResolvedValueOnce([{ id: 'f-3' }, { id: 'f-4' }])
       .mockResolvedValueOnce([{ id: 'f-5' }])
       .mockResolvedValueOnce([{ id: 'p-1' }, { id: 'p-2' }])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([{ id: 'e-1' }]);
+      .mockResolvedValueOnce([]);
 
     const job = {
       name: MAINTENANCE_JOB_NAMES.CLEANUP_DELIVERY_ATTEMPTS,
@@ -91,15 +89,13 @@ describe('RetentionProcessor', () => {
       deletedByPlan: {
         [WorkspacePlan.FREE]: 5,
         [WorkspacePlan.PRO]: 2,
-        [WorkspacePlan.ENTERPRISE]: 1,
       },
-      totalDeleted: 8,
+      totalDeleted: 7,
     });
 
     // Verify exact plan retention cutoffs:
     // FREE: 2026-11-20T03:00:00.000Z (7d)
     // PRO: 2026-10-28T03:00:00.000Z (30d)
-    // ENTERPRISE: 2026-08-29T03:00:00.000Z (90d)
     expect(findMany.mock.calls[0]?.[0]).toEqual({
       where: {
         createdAt: { lt: new Date('2026-11-20T03:00:00.000Z') },
@@ -118,17 +114,8 @@ describe('RetentionProcessor', () => {
       orderBy: { createdAt: 'asc' },
       take: 2,
     });
-    expect(findMany.mock.calls[5]?.[0]).toEqual({
-      where: {
-        createdAt: { lt: new Date('2026-08-29T03:00:00.000Z') },
-        delivery: { workspace: { plan: WorkspacePlan.ENTERPRISE } },
-      },
-      select: { id: true },
-      orderBy: { createdAt: 'asc' },
-      take: 2,
-    });
-
-    expect(deleteMany).toHaveBeenCalledTimes(5);
+    expect(findMany).toHaveBeenCalledTimes(5);
+    expect(deleteMany).toHaveBeenCalledTimes(4);
   });
 
   it('performs no deletes when no expired delivery_attempts exist and respects maxBatchesPerPlan ceiling', async () => {
@@ -150,8 +137,8 @@ describe('RetentionProcessor', () => {
     } as unknown as Job<CleanupDeliveryAttemptsJobPayload, RetentionCleanupResult, string>;
 
     const cappedResult = await cappedHarness.processor.process(cappedJob);
-    // 3 plans * 2 batches * 2 rows = 12 rows max
-    expect(cappedResult.totalDeleted).toBe(12);
-    expect(cappedHarness.deleteMany).toHaveBeenCalledTimes(6);
+    // 2 plans * 2 batches * 2 rows = 8 rows max
+    expect(cappedResult.totalDeleted).toBe(8);
+    expect(cappedHarness.deleteMany).toHaveBeenCalledTimes(4);
   });
 });

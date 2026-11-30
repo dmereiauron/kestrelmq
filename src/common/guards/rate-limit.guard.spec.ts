@@ -18,7 +18,6 @@ function createHarness(overrides?: {
   windowMs?: number;
   freeMax?: number;
   proMax?: number;
-  enterpriseMax?: number;
   cachedPlan?: string | null;
   dbPlan?: WorkspacePlan | null;
   rateLimitResult?: SlidingWindowRateLimitResult;
@@ -47,8 +46,7 @@ function createHarness(overrides?: {
   const configMap: Record<string, number> = {
     RATE_LIMIT_WINDOW_MS: overrides?.windowMs ?? 60_000,
     RATE_LIMIT_FREE_MAX: overrides?.freeMax ?? 60,
-    RATE_LIMIT_PRO_MAX: overrides?.proMax ?? 600,
-    RATE_LIMIT_ENTERPRISE_MAX: overrides?.enterpriseMax ?? 3_000,
+    RATE_LIMIT_PRO_MAX: overrides?.proMax ?? 3_000,
   };
 
   const configService = {
@@ -148,7 +146,7 @@ describe('RateLimitGuard', () => {
     expect(headers.has('Retry-After')).toBe(false);
   });
 
-  it('uses cached PRO and ENTERPRISE plans without hitting PostgreSQL', async () => {
+  it('uses cached PRO plan (and maps legacy cached ENTERPRISE to PRO) without hitting PostgreSQL', async () => {
     const proWorkspaceId = '22222222-2222-4222-8222-222222222222';
     const proHarness = createHarness({
       cachedPlan: WorkspacePlan.PRO,
@@ -165,8 +163,8 @@ describe('RateLimitGuard', () => {
 
     const enterpriseWorkspaceId = '33333333-3333-4333-8333-333333333333';
     const entHarness = createHarness({
-      cachedPlan: WorkspacePlan.ENTERPRISE,
-      enterpriseMax: 3_000,
+      cachedPlan: 'ENTERPRISE',
+      proMax: 3_000,
       rateLimitResult: { allowed: true, currentCount: 2_999, retryAfterMs: 0 },
     });
 

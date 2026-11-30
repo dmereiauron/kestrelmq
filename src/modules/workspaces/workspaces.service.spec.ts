@@ -12,11 +12,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CryptoService } from '../../common/crypto/crypto.service.js';
 import type { AuthenticatedRequest } from '../../common/interfaces/authenticated-request.interface.js';
 import type { PrismaService } from '../../common/prisma/prisma.service.js';
-import type { EnvConfig } from '../../config/env.validation.js';
+import type { RedisService } from '../../common/redis/redis.service.js';
+import type { BillingMode, EnvConfig } from '../../config/env.validation.js';
 import { WorkspacePlan, WorkspaceRole } from '../../generated/prisma/enums.js';
 import { AddWorkspaceMemberDto } from './dto/add-workspace-member.dto.js';
 import { CreateApiKeyDto } from './dto/create-api-key.dto.js';
 import { CreateWorkspaceDto } from './dto/create-workspace.dto.js';
+import { UpdateWorkspaceDto } from './dto/update-workspace.dto.js';
 import { WorkspacesController } from './workspaces.controller.js';
 import { WorkspacesService } from './workspaces.service.js';
 
@@ -28,8 +30,28 @@ describe('WorkspacesService & WorkspacesController', () => {
   let userFindUniqueMock: ReturnType<typeof vi.fn>;
   let memberCreateMock: ReturnType<typeof vi.fn>;
   let apiKeyCreateMock: ReturnType<typeof vi.fn>;
+  let redisDelMock: ReturnType<typeof vi.fn>;
+  let prismaService: PrismaService;
   let service: WorkspacesService;
   let controller: WorkspacesController;
+
+  const buildService = (
+    billingMode: BillingMode,
+    overrides: Partial<Record<keyof EnvConfig, number>> = {},
+  ): WorkspacesService => {
+    const config: Record<string, unknown> = {
+      RATE_LIMIT_WINDOW_MS: 60_000,
+      RATE_LIMIT_FREE_MAX: 60,
+      RATE_LIMIT_PRO_MAX: 3_000,
+      BILLING_MODE: billingMode,
+      ...overrides,
+    };
+    const configService = {
+      get: (key: string) => config[key],
+    } as unknown as ConfigService<EnvConfig, true>;
+    const redisService = { del: redisDelMock } as unknown as RedisService;
+    return new WorkspacesService(prismaService, cryptoService, redisService, configService);
+  };
 
   beforeEach(() => {
     const masterKey = randomBytes(32).toString('hex');
@@ -44,8 +66,9 @@ describe('WorkspacesService & WorkspacesController', () => {
     userFindUniqueMock = vi.fn();
     memberCreateMock = vi.fn();
     apiKeyCreateMock = vi.fn();
+    redisDelMock = vi.fn().mockResolvedValue(1);
 
-    const prismaService = {
+    prismaService = {
       workspace: {
         findUnique: workspaceFindUniqueMock,
         create: workspaceCreateMock,
@@ -62,7 +85,7 @@ describe('WorkspacesService & WorkspacesController', () => {
       },
     } as unknown as PrismaService;
 
-    service = new WorkspacesService(prismaService, cryptoService);
+    service = buildService('self-hosted');
     controller = new WorkspacesController(service);
   });
 
@@ -271,5 +294,131 @@ describe('WorkspacesService & WorkspacesController', () => {
     expect(
       await validate(plainToInstance(CreateApiKeyDto, { name: 'Primary Key' })),
     ).toHaveLength(0);
+  });
+  describe('GET/PATCH /v1/workspaces/:id plan entitlements', () => {
+    const wsId = '11111111-1111-4111-8111-111111111111';
+    const createdAt = new Date('2026-11-01T00:00:00.000Z');
+    const buildRecord = (plan: WorkspacePlan, name = 'Acme') => ({
+      id: wsId,
+      name,
+      slug: 'acme',
+      plan,
+      createdAt,
+      updatedAt: new Date(),
+    });
+
+    it('returns FREE tier limits and billing mode from GET, and 404 when missing', async () => {
+      workspaceFindUniqueMock.mockResolvedValueOnce(buildRecord(WorkspacePlan.FREE));
+      await expect(controller.getWorkspace(wsId)).resolves.toMatchObject({
+        id: wsId,
+        name: 'Acme',
+        slug: 'acme',
+        plan: WorkspacePlan.FREE,
+        rateLimitPerMinute: 60,
+        monthlyDeliveries: 10_000,
+        retentionDays: 7,
+        billingMode: 'self-hosted',
+        canSelfManagePlan: true,
+      });
+
+      workspaceFindUniqueMock.mockResolvedValueOnce(null);
+      await expect(service.getWorkspace(wsId)).rejects.toThrow(NotFoundException);
+    });
+
+    it('upgrades FREE -> PRO, persists plan, invalidates plan cache, and returns recalculated limits', async () => {
+      workspaceFindUniqueMock.mockResolvedValueOnce(buildRecord(WorkspacePlan.FREE));
+      workspaceUpdateMock.mockResolvedValueOnce(buildRecord(WorkspacePlan.PRO));
+
+      const updated = await controller.updateWorkspace(wsId, { plan: WorkspacePlan.PRO });
+
+      expect(workspaceUpdateMock).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: wsId }, data: { plan: WorkspacePlan.PRO } }),
+      );
+      expect(redisDelMock).toHaveBeenCalledWith(`workspace:plan:${wsId}`);
+      expect(updated).toMatchObject({
+        id: wsId,
+        name: 'Acme',
+        slug: 'acme',
+        plan: WorkspacePlan.PRO,
+        rateLimitPerMinute: 3_000,
+        monthlyDeliveries: 500_000,
+        retentionDays: 30,
+      });
+    });
+
+    it('honours RATE_LIMIT_<PLAN>_MAX overrides normalised to requests per minute', async () => {
+      const overridden = buildService('self-hosted', {
+        RATE_LIMIT_WINDOW_MS: 10_000,
+        RATE_LIMIT_PRO_MAX: 1_000,
+      });
+      workspaceFindUniqueMock.mockResolvedValueOnce(buildRecord(WorkspacePlan.FREE));
+      workspaceUpdateMock.mockResolvedValueOnce(buildRecord(WorkspacePlan.PRO));
+
+      const updated = await overridden.updateWorkspace(wsId, { plan: WorkspacePlan.PRO });
+      expect(updated.rateLimitPerMinute).toBe(6_000);
+    });
+
+    it('renames without touching plan cache and treats an empty/no-op patch as a read', async () => {
+      workspaceFindUniqueMock.mockResolvedValueOnce(buildRecord(WorkspacePlan.PRO));
+      workspaceUpdateMock.mockResolvedValueOnce(buildRecord(WorkspacePlan.PRO, 'Renamed'));
+
+      const renamed = await service.updateWorkspace(wsId, {
+        name: '  Renamed  ',
+        plan: WorkspacePlan.PRO,
+      });
+      expect(workspaceUpdateMock).toHaveBeenCalledWith(
+        expect.objectContaining({ data: { name: 'Renamed' } }),
+      );
+      expect(renamed.name).toBe('Renamed');
+      expect(redisDelMock).not.toHaveBeenCalled();
+
+      workspaceUpdateMock.mockClear();
+      workspaceFindUniqueMock.mockResolvedValueOnce(buildRecord(WorkspacePlan.PRO));
+      await expect(service.updateWorkspace(wsId, {})).resolves.toMatchObject({
+        plan: WorkspacePlan.PRO,
+      });
+      expect(workspaceUpdateMock).not.toHaveBeenCalled();
+
+      workspaceFindUniqueMock.mockResolvedValueOnce(null);
+      await expect(service.updateWorkspace(wsId, { name: 'X1' })).rejects.toThrow(
+        NotFoundException,
+      );
+    });
+
+    it('rejects direct plan changes with 403 when BILLING_MODE=cloud but allows renames', async () => {
+      const cloud = buildService('cloud');
+
+      workspaceFindUniqueMock.mockResolvedValueOnce(buildRecord(WorkspacePlan.FREE));
+      await expect(cloud.updateWorkspace(wsId, { plan: WorkspacePlan.PRO })).rejects.toThrow(
+        ForbiddenException,
+      );
+      expect(workspaceUpdateMock).not.toHaveBeenCalled();
+      expect(redisDelMock).not.toHaveBeenCalled();
+
+      workspaceFindUniqueMock.mockResolvedValueOnce(buildRecord(WorkspacePlan.FREE));
+      workspaceUpdateMock.mockResolvedValueOnce(buildRecord(WorkspacePlan.FREE, 'Renamed'));
+      await expect(
+        cloud.updateWorkspace(wsId, { name: 'Renamed', plan: WorkspacePlan.FREE }),
+      ).resolves.toMatchObject({
+        name: 'Renamed',
+        plan: WorkspacePlan.FREE,
+        billingMode: 'cloud',
+        canSelfManagePlan: false,
+      });
+    });
+
+    it('UpdateWorkspaceDto accepts only FREE/PRO plans', async () => {
+      const valid = plainToInstance(UpdateWorkspaceDto, { plan: 'PRO', name: 'Acme' });
+      expect(await validate(valid)).toHaveLength(0);
+
+      for (const plan of ['ENTERPRISE', 'free', 42]) {
+        const invalid = plainToInstance(UpdateWorkspaceDto, { plan });
+        const errors = await validate(invalid);
+        expect(errors.map((e) => e.property)).toContain('plan');
+      }
+
+      const shortName = plainToInstance(UpdateWorkspaceDto, { name: 'A' });
+      expect((await validate(shortName)).map((e) => e.property)).toContain('name');
+    });
   });
 });

@@ -5,24 +5,61 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { randomBytes } from 'node:crypto';
+import {
+  canSelfManagePlan,
+  type PlanRateLimitConfig,
+  readPlanRateLimitConfig,
+  resolvePlanLimits,
+} from '../../common/billing/plan-entitlements.js';
 import { CryptoService } from '../../common/crypto/crypto.service.js';
+import { RateLimitGuard } from '../../common/guards/rate-limit.guard.js';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
+import { RedisService } from '../../common/redis/redis.service.js';
+import type { BillingMode, EnvConfig } from '../../config/env.validation.js';
 import { type WorkspacePlan, WorkspaceRole } from '../../generated/prisma/enums.js';
 import type { AddWorkspaceMemberDto } from './dto/add-workspace-member.dto.js';
 import type { CreateApiKeyDto } from './dto/create-api-key.dto.js';
 import type { CreateWorkspaceDto } from './dto/create-workspace.dto.js';
+import type { UpdateWorkspaceDto } from './dto/update-workspace.dto.js';
 
-export interface CreatedWorkspaceResponse {
+export interface WorkspaceResponse {
   readonly id: string;
   readonly name: string;
   readonly slug: string;
   readonly plan: WorkspacePlan;
-  readonly webhookSigningSecret: string;
-  readonly role: WorkspaceRole;
+  readonly rateLimitPerMinute: number;
+  readonly monthlyDeliveries: number;
+  readonly retentionDays: number;
+  readonly billingMode: BillingMode;
+  readonly canSelfManagePlan: boolean;
   readonly createdAt: Date;
   readonly updatedAt: Date;
 }
+
+export interface CreatedWorkspaceResponse extends WorkspaceResponse {
+  readonly webhookSigningSecret: string;
+  readonly role: WorkspaceRole;
+}
+
+interface WorkspaceRecord {
+  readonly id: string;
+  readonly name: string;
+  readonly slug: string;
+  readonly plan: WorkspacePlan;
+  readonly createdAt: Date;
+  readonly updatedAt: Date;
+}
+
+const WORKSPACE_RECORD_SELECT = {
+  id: true,
+  name: true,
+  slug: true,
+  plan: true,
+  createdAt: true,
+  updatedAt: true,
+} as const;
 
 export interface WorkspaceMemberResponse {
   readonly id: string;
@@ -75,10 +112,82 @@ export class WorkspacesService {
 
   readonly #prismaService: PrismaService;
   readonly #cryptoService: CryptoService;
+  readonly #redisService: RedisService;
+  readonly #rateLimitConfig: PlanRateLimitConfig;
+  readonly #billingMode: BillingMode;
 
-  constructor(prismaService: PrismaService, cryptoService: CryptoService) {
+  constructor(
+    prismaService: PrismaService,
+    cryptoService: CryptoService,
+    redisService: RedisService,
+    configService: ConfigService<EnvConfig, true>,
+  ) {
     this.#prismaService = prismaService;
     this.#cryptoService = cryptoService;
+    this.#redisService = redisService;
+    this.#rateLimitConfig = readPlanRateLimitConfig(configService);
+    this.#billingMode = configService.get('BILLING_MODE', { infer: true });
+  }
+
+  async getWorkspace(workspaceId: string): Promise<WorkspaceResponse> {
+    const workspace = await this.#prismaService.workspace.findUnique({
+      where: { id: workspaceId },
+      select: WORKSPACE_RECORD_SELECT,
+    });
+
+    if (!workspace) {
+      throw new NotFoundException('Workspace not found');
+    }
+
+    return this.#toWorkspaceResponse(workspace);
+  }
+
+  /**
+   * Updates workspace name and/or plan. A plan change re-derives the tier limits
+   * (`rateLimitPerMinute`, honouring `RATE_LIMIT_<PLAN>_MAX` overrides) and drops the
+   * cached plan so `RateLimitGuard` enforces the new quota on the next request.
+   * In `BILLING_MODE=cloud`, plan changes are owned by billing and rejected with 403.
+   */
+  async updateWorkspace(workspaceId: string, dto: UpdateWorkspaceDto): Promise<WorkspaceResponse> {
+    const existing = await this.#prismaService.workspace.findUnique({
+      where: { id: workspaceId },
+      select: WORKSPACE_RECORD_SELECT,
+    });
+
+    if (!existing) {
+      throw new NotFoundException('Workspace not found');
+    }
+
+    const planChanged = dto.plan !== undefined && dto.plan !== existing.plan;
+    if (planChanged && !canSelfManagePlan(this.#billingMode)) {
+      throw new ForbiddenException(
+        'Workspace plan is managed by billing and cannot be changed directly in cloud mode',
+      );
+    }
+
+    const data: { name?: string; plan?: WorkspacePlan } = {};
+    if (dto.name !== undefined) {
+      data.name = dto.name.trim();
+    }
+    if (planChanged && dto.plan !== undefined) {
+      data.plan = dto.plan;
+    }
+
+    if (Object.keys(data).length === 0) {
+      return this.#toWorkspaceResponse(existing);
+    }
+
+    const updated = await this.#prismaService.workspace.update({
+      where: { id: existing.id },
+      data,
+      select: WORKSPACE_RECORD_SELECT,
+    });
+
+    if (planChanged) {
+      await this.#redisService.del(`${RateLimitGuard.PLAN_CACHE_KEY_PREFIX}${updated.id}`);
+    }
+
+    return this.#toWorkspaceResponse(updated);
   }
 
   async createWorkspace(
@@ -105,14 +214,9 @@ export class WorkspacesService {
       });
 
       return {
-        id: created.id,
-        name: created.name,
-        slug: created.slug,
-        plan: created.plan,
+        ...this.#toWorkspaceResponse(created),
         webhookSigningSecret: created.webhookSigningSecret,
         role: WorkspaceRole.OWNER,
-        createdAt: created.createdAt,
-        updatedAt: created.updatedAt,
       };
     } catch (error: unknown) {
       if (isUniqueConstraintViolation(error)) {
@@ -227,6 +331,23 @@ export class WorkspacesService {
     });
 
     return updated;
+  }
+
+  #toWorkspaceResponse(workspace: WorkspaceRecord): WorkspaceResponse {
+    const limits = resolvePlanLimits(workspace.plan, this.#rateLimitConfig);
+    return {
+      id: workspace.id,
+      name: workspace.name,
+      slug: workspace.slug,
+      plan: workspace.plan,
+      rateLimitPerMinute: limits.rateLimitPerMinute,
+      monthlyDeliveries: limits.monthlyDeliveries,
+      retentionDays: limits.retentionDays,
+      billingMode: this.#billingMode,
+      canSelfManagePlan: canSelfManagePlan(this.#billingMode),
+      createdAt: workspace.createdAt,
+      updatedAt: workspace.updatedAt,
+    };
   }
 
   async #resolveWorkspaceSlug(name: string, explicitSlug?: string): Promise<string> {

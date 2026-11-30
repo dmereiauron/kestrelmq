@@ -8,11 +8,11 @@ import {
   MAINTENANCE_QUEUE,
 } from '../../common/queue/queue.constants.js';
 import { WorkspacePlan } from '../../generated/prisma/enums.js';
+import { DEFAULT_PLAN_LIMITS } from '../../common/billing/plan-entitlements.js';
 
 export const RETENTION_DAYS_BY_PLAN: Readonly<Record<WorkspacePlan, number>> = {
-  [WorkspacePlan.FREE]: 7,
-  [WorkspacePlan.PRO]: 30,
-  [WorkspacePlan.ENTERPRISE]: 90,
+  [WorkspacePlan.FREE]: DEFAULT_PLAN_LIMITS[WorkspacePlan.FREE].retentionDays,
+  [WorkspacePlan.PRO]: DEFAULT_PLAN_LIMITS[WorkspacePlan.PRO].retentionDays,
 };
 
 export const DAILY_RETENTION_CRON = '0 3 * * *' as const;
@@ -23,7 +23,6 @@ const MS_PER_DAY = 24 * 60 * 60 * 1_000;
 const ORDERED_PLANS: readonly WorkspacePlan[] = [
   WorkspacePlan.FREE,
   WorkspacePlan.PRO,
-  WorkspacePlan.ENTERPRISE,
 ];
 
 export interface RetentionCleanupResult {
@@ -84,7 +83,6 @@ export class RetentionProcessor extends WorkerHost implements OnModuleInit {
     const deletedByPlan: Record<WorkspacePlan, number> = {
       [WorkspacePlan.FREE]: 0,
       [WorkspacePlan.PRO]: 0,
-      [WorkspacePlan.ENTERPRISE]: 0,
     };
 
     let totalDeleted = 0;

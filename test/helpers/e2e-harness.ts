@@ -58,7 +58,6 @@ export async function startE2eEnvironment(options?: {
   process.env['RATE_LIMIT_WINDOW_MS'] = '60000';
   process.env['RATE_LIMIT_FREE_MAX'] = String(options?.freeRateLimitMax ?? 15);
   process.env['RATE_LIMIT_PRO_MAX'] = '600';
-  process.env['RATE_LIMIT_ENTERPRISE_MAX'] = '3000';
   process.env['BACKOFF_SCALE_FACTOR'] = String(options?.backoffScaleFactor ?? 0.04);
 
   const projectRoot = resolve(import.meta.dirname, '../..');

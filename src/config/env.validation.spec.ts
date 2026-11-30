@@ -44,8 +44,18 @@ describe('validateEnv', () => {
     expect(parsed.JWT_REFRESH_TTL_SEC).toBe(604800);
     expect(parsed.RATE_LIMIT_WINDOW_MS).toBe(60_000);
     expect(parsed.RATE_LIMIT_FREE_MAX).toBe(60);
-    expect(parsed.RATE_LIMIT_PRO_MAX).toBe(600);
-    expect(parsed.RATE_LIMIT_ENTERPRISE_MAX).toBe(3_000);
+    expect(parsed.RATE_LIMIT_PRO_MAX).toBe(3_000);
+    expect(parsed.BILLING_MODE).toBe('self-hosted');
+  });
+
+  it('accepts BILLING_MODE self-hosted/cloud and rejects unknown values', () => {
+    expect(validateEnv(buildValidEnv({ BILLING_MODE: 'cloud' })).BILLING_MODE).toBe('cloud');
+    expect(validateEnv(buildValidEnv({ BILLING_MODE: 'self-hosted' })).BILLING_MODE).toBe(
+      'self-hosted',
+    );
+    expect(() => validateEnv(buildValidEnv({ BILLING_MODE: 'enterprise' }))).toThrow(
+      /BILLING_MODE/,
+    );
   });
 
   it('accepts comma-separated CORS_ORIGINS and rejects blank values', () => {
@@ -69,14 +79,12 @@ describe('validateEnv', () => {
       RATE_LIMIT_WINDOW_MS: '10000',
       RATE_LIMIT_FREE_MAX: '25',
       RATE_LIMIT_PRO_MAX: '250',
-      RATE_LIMIT_ENTERPRISE_MAX: '2500',
     });
     const parsed = validateEnv(raw);
 
     expect(parsed.RATE_LIMIT_WINDOW_MS).toBe(10_000);
     expect(parsed.RATE_LIMIT_FREE_MAX).toBe(25);
     expect(parsed.RATE_LIMIT_PRO_MAX).toBe(250);
-    expect(parsed.RATE_LIMIT_ENTERPRISE_MAX).toBe(2_500);
   });
 
   it('accepts postgres:// and rediss:// scheme variants', () => {

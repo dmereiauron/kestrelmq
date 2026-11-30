@@ -10,17 +10,10 @@ import { ConfigService } from '@nestjs/config';
 import type { Response } from 'express';
 import type { EnvConfig } from '../../config/env.validation.js';
 import { WorkspacePlan } from '../../generated/prisma/enums.js';
+import { parseWorkspacePlan, readPlanRateLimitConfig } from '../billing/plan-entitlements.js';
 import type { AuthenticatedRequest } from '../interfaces/authenticated-request.interface.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { RedisService } from '../redis/redis.service.js';
-
-function isWorkspacePlan(value: string): value is WorkspacePlan {
-  return (
-    value === WorkspacePlan.FREE ||
-    value === WorkspacePlan.PRO ||
-    value === WorkspacePlan.ENTERPRISE
-  );
-}
 
 @Injectable()
 export class RateLimitGuard implements CanActivate {
@@ -40,12 +33,9 @@ export class RateLimitGuard implements CanActivate {
   ) {
     this.#redisService = redisService;
     this.#prismaService = prismaService;
-    this.#windowMs = configService.get('RATE_LIMIT_WINDOW_MS', { infer: true });
-    this.#planQuotas = {
-      [WorkspacePlan.FREE]: configService.get('RATE_LIMIT_FREE_MAX', { infer: true }),
-      [WorkspacePlan.PRO]: configService.get('RATE_LIMIT_PRO_MAX', { infer: true }),
-      [WorkspacePlan.ENTERPRISE]: configService.get('RATE_LIMIT_ENTERPRISE_MAX', { infer: true }),
-    };
+    const rateLimitConfig = readPlanRateLimitConfig(configService);
+    this.#windowMs = rateLimitConfig.windowMs;
+    this.#planQuotas = rateLimitConfig.maxRequestsByPlan;
   }
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -88,8 +78,9 @@ export class RateLimitGuard implements CanActivate {
   async #resolveWorkspacePlan(workspaceId: string): Promise<WorkspacePlan> {
     const cacheKey = `${RateLimitGuard.PLAN_CACHE_KEY_PREFIX}${workspaceId}`;
     const cachedPlan = await this.#redisService.get(cacheKey);
-    if (cachedPlan !== null && isWorkspacePlan(cachedPlan)) {
-      return cachedPlan;
+    const parsedCachedPlan = cachedPlan === null ? null : parseWorkspacePlan(cachedPlan);
+    if (parsedCachedPlan !== null) {
+      return parsedCachedPlan;
     }
 
     const workspace = await this.#prismaService.workspace.findUnique({

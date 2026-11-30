@@ -98,7 +98,7 @@ Receiving servers can verify authenticity and prevent replay attacks by rejectin
    - `id` (UUID, PK)
    - `name` (VARCHAR)
    - `slug` (VARCHAR, UNIQUE)
-   - `plan` (ENUM: `FREE`, `PRO`, `ENTERPRISE`)
+   - `plan` (ENUM: `FREE`, `PRO`)
    - `webhook_signing_secret` (VARCHAR)
    - `created_at` (TIMESTAMP), `updated_at` (TIMESTAMP)
 
@@ -247,6 +247,8 @@ Receiving servers can verify authenticity and prevent replay attacks by rejectin
 | `POST` | `/v1/auth/refresh` | Refresh JWT | Rotate Refresh token and issue new Access token | `200, 401` |
 | `POST` | `/v1/auth/logout` | Access JWT | Revoke current Refresh token | `204, 401` |
 | `POST` | `/v1/workspaces` | Access JWT | Create a new workspace | `201, 400, 401, 409` |
+| `GET` | `/v1/workspaces/:id` | Access JWT (`OWNER, ADMIN, VIEWER`) | Get workspace with plan entitlements (`rateLimitPerMinute`, `monthlyDeliveries`, `retentionDays`, `billingMode`, `canSelfManagePlan`) | `200, 403, 404` |
+| `PATCH` | `/v1/workspaces/:id` | Access JWT (`OWNER, ADMIN`) | Update `name` / `plan` (`FREE`, `PRO`); returns workspace with recalculated entitlements. Plan changes rejected when `BILLING_MODE=cloud` | `200, 400, 403, 404` |
 | `POST` | `/v1/workspaces/:id/members` | Access JWT (`OWNER, ADMIN`) | Add member to workspace | `201, 403, 404, 409` |
 | `POST` | `/v1/workspaces/:id/api-keys` | Access JWT (`OWNER, ADMIN`) | Generate new API key `kmq_live_...` | `201, 403` |
 | `POST` | `/v1/workspaces/:id/rotate-secret` | Access JWT (`OWNER, ADMIN`) | Rotate workspace outbound `webhook_signing_secret` | `200, 403, 404` |

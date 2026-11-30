@@ -2,10 +2,12 @@ import {
   Body,
   Controller,
   ForbiddenException,
+  Get,
   HttpCode,
   HttpStatus,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
   Req,
   UseGuards,
@@ -25,11 +27,13 @@ import { WorkspaceRole } from '../../generated/prisma/enums.js';
 import { AddWorkspaceMemberDto } from './dto/add-workspace-member.dto.js';
 import { CreateApiKeyDto } from './dto/create-api-key.dto.js';
 import { CreateWorkspaceDto } from './dto/create-workspace.dto.js';
+import { UpdateWorkspaceDto } from './dto/update-workspace.dto.js';
 import {
   type CreatedApiKeyResponse,
   type CreatedWorkspaceResponse,
   type RotatedWebhookSecretResponse,
   type WorkspaceMemberResponse,
+  type WorkspaceResponse,
   WorkspacesService,
 } from './workspaces.service.js';
 
@@ -56,6 +60,38 @@ export class WorkspacesController {
     @Body() dto: CreateWorkspaceDto,
   ): Promise<CreatedWorkspaceResponse> {
     return this.#workspacesService.createWorkspace(user.userId, dto);
+  }
+
+  @Get(':id')
+  @UseGuards(RolesGuard)
+  @Roles(WorkspaceRole.OWNER, WorkspaceRole.ADMIN, WorkspaceRole.VIEWER)
+  @ApiOperation({ summary: 'Get workspace plan, effective limits, and billing mode' })
+  @ApiOkResponse({ description: 'Workspace with plan entitlements' })
+  @ApiResponse({ status: 403, description: 'Forbidden', type: ProblemDetailsDto })
+  @ApiResponse({ status: 404, description: 'Workspace not found', type: ProblemDetailsDto })
+  async getWorkspace(@Param('id', ParseUUIDPipe) workspaceId: string): Promise<WorkspaceResponse> {
+    return this.#workspacesService.getWorkspace(workspaceId);
+  }
+
+  @Patch(':id')
+  @UseGuards(RolesGuard)
+  @Roles(WorkspaceRole.OWNER, WorkspaceRole.ADMIN)
+  @ApiOperation({
+    summary: 'Update workspace name and/or plan (returns recalculated plan limits)',
+  })
+  @ApiOkResponse({ description: 'Updated workspace with plan entitlements' })
+  @ApiResponse({ status: 400, description: 'Validation error', type: ProblemDetailsDto })
+  @ApiResponse({
+    status: 403,
+    description: 'Forbidden (insufficient role, or plan change while BILLING_MODE=cloud)',
+    type: ProblemDetailsDto,
+  })
+  @ApiResponse({ status: 404, description: 'Workspace not found', type: ProblemDetailsDto })
+  async updateWorkspace(
+    @Param('id', ParseUUIDPipe) workspaceId: string,
+    @Body() dto: UpdateWorkspaceDto,
+  ): Promise<WorkspaceResponse> {
+    return this.#workspacesService.updateWorkspace(workspaceId, dto);
   }
 
   @Post(':id/members')

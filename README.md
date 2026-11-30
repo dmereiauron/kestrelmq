@@ -306,8 +306,8 @@ Both processes validate their environment with Zod at boot (`src/config/env.vali
 | `JWT_REFRESH_TTL_SEC` | positive integer | `604800` | No | Refresh token lifetime (7 days). |
 | `RATE_LIMIT_WINDOW_MS` | positive integer | `60000` | No | Sliding-window length for the per-workspace API quota. |
 | `RATE_LIMIT_FREE_MAX` | positive integer | `60` | No | Requests per window for `FREE` workspaces. |
-| `RATE_LIMIT_PRO_MAX` | positive integer | `600` | No | Requests per window for `PRO` workspaces. |
-| `RATE_LIMIT_ENTERPRISE_MAX` | positive integer | `3000` | No | Requests per window for `ENTERPRISE` workspaces. |
+| `RATE_LIMIT_PRO_MAX` | positive integer | `3000` | No | Requests per window for `PRO` workspaces. |
+| `BILLING_MODE` | `self-hosted` \| `cloud` | `self-hosted` | No | `self-hosted` lets `OWNER`/`ADMIN` change a workspace plan via `PATCH /v1/workspaces/:id`. `cloud` rejects direct plan changes with `403` (plans are owned by billing). |
 | `BACKOFF_SCALE_FACTOR` | positive number | `1` | No | Multiplier applied to the retry schedule (`10s -> 1m -> 5m -> 30m -> 2h`). Keep `1` in production; tests use small values to compress retries. |
 
 `docker-compose.yml` additionally reads these from `.env` to provision the bundled containers:
@@ -324,35 +324,35 @@ Both processes validate their environment with Zod at boot (`src/config/env.vali
 
 Every workspace has a `plan` (`workspaces.plan`, default `FREE`). The plan selects the API quota enforced by `RateLimitGuard` and the audit-trail retention applied by the worker.
 
-| Plan | API quota (default) | `delivery_attempts` retention |
-| :--- | :--- | :--- |
-| `FREE` | `60` requests / `60s` sliding window | `7d` |
-| `PRO` | `600` requests / `60s` sliding window | `30d` |
-| `ENTERPRISE` | `3000` requests / `60s` sliding window | `90d` |
+| Plan | API quota (default) | Monthly deliveries | `delivery_attempts` retention |
+| :--- | :--- | :--- | :--- |
+| `FREE` | `60` requests / `60s` sliding window | `10,000` | `7d` |
+| `PRO` | `3000` requests / `60s` sliding window | `500,000` | `30d` |
+
+Legacy `ENTERPRISE` workspaces are migrated to `PRO` (migration `20261130120000_remove_enterprise_plan`). The monthly delivery allowance is reported in the workspace entitlement contract but is not enforced yet.
+
+**Workspace entitlements.** `GET /v1/workspaces/:id` (any member) and `PATCH /v1/workspaces/:id` (`OWNER`, `ADMIN`; body `{ name?, plan?: 'FREE' | 'PRO' }`) return `id`, `name`, `slug`, `plan`, `rateLimitPerMinute`, `monthlyDeliveries`, `retentionDays`, `billingMode`, and `canSelfManagePlan`. `rateLimitPerMinute` is the effective quota for the plan (`RATE_LIMIT_<PLAN>_MAX` normalised to `RATE_LIMIT_WINDOW_MS`). A plan change drops the cached plan, so the new quota applies on the next request.
 
 **Where the quota applies.** The guard counts requests per workspace (not per client IP) in a Redis ZSET (`ratelimit:workspace:<workspaceId>`) on API-key authenticated traffic: `POST /v1/events`, `POST /v1/events/bulk` (one upload counts as one request), and every request to `/mcp`. Management, delivery, and analytics routes are not quota-limited. Rejected requests are not added to the window. Public inbound webhooks (`POST /v1/inbound/:sourceSlug`) use a separate per-source limit of `maxRatePerSec` requests per second (default `10`, max `10000`), set when the inbound source is created.
 
 **Retention.** On startup the worker registers a BullMQ job scheduler on the `maintenance` queue that runs `cleanup-delivery-attempts` daily at `03:00` (cron `0 3 * * *`, evaluated in the worker's time zone; UTC in the default container image). For each plan it deletes `delivery_attempts` rows older than the retention period in batches of `1,000` rows, up to `100` batches per plan per run. Rows in `events` and `deliveries` are not purged. Retention periods are compile-time constants (`RETENTION_DAYS_BY_PLAN` in `src/modules/worker/retention.processor.ts`), not environment variables.
 
-**Self-hosted overrides.** There is no billing layer, so operators choose one of two approaches:
+**Self-hosted overrides.** With `BILLING_MODE=self-hosted` (default), operators choose one of two approaches:
 
 1. **Raise quotas globally** through `.env` (applies to every workspace of that plan; restart the API to apply, e.g. `docker compose --profile full up -d api`, which recreates the container with the new values):
 
    ```bash
    RATE_LIMIT_WINDOW_MS=60000
    RATE_LIMIT_FREE_MAX=1200
-   RATE_LIMIT_PRO_MAX=6000
-   RATE_LIMIT_ENTERPRISE_MAX=30000
+   RATE_LIMIT_PRO_MAX=30000
    ```
 
-2. **Promote a workspace to `ENTERPRISE`** in PostgreSQL to get the highest quota and 90-day retention:
+2. **Promote a workspace to `PRO`** through the API (as a workspace `OWNER` or `ADMIN`); the plan cache is invalidated automatically:
 
    ```bash
-   docker compose exec postgres sh -c \
-     'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "UPDATE workspaces SET plan = '\''ENTERPRISE'\'' WHERE id = '\''<workspace-uuid>'\'';"'
-
-   # The resolved plan is cached in Redis for 300s; drop the cache entry to apply immediately
-   docker compose exec redis redis-cli DEL workspace:plan:<workspace-uuid>
+   curl -X PATCH http://localhost:3000/v1/workspaces/<workspace-uuid> \
+     -H "Authorization: Bearer <access-jwt>" -H "Content-Type: application/json" \
+     -d '{"plan":"PRO"}'
    ```
 
 ### Rate Limit Response Headers

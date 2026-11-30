@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+export const BILLING_MODES = ['self-hosted', 'cloud'] as const;
+export type BillingMode = (typeof BILLING_MODES)[number];
+
 export const envSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
@@ -38,8 +41,8 @@ export const envSchema = z
     JWT_REFRESH_TTL_SEC: z.coerce.number().int().positive().default(604800),
     RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
     RATE_LIMIT_FREE_MAX: z.coerce.number().int().positive().default(60),
-    RATE_LIMIT_PRO_MAX: z.coerce.number().int().positive().default(600),
-    RATE_LIMIT_ENTERPRISE_MAX: z.coerce.number().int().positive().default(3_000),
+    RATE_LIMIT_PRO_MAX: z.coerce.number().int().positive().default(3_000),
+    BILLING_MODE: z.enum(BILLING_MODES).default('self-hosted'),
     BACKOFF_SCALE_FACTOR: z.coerce.number().positive().default(1),
   })
   .refine((env) => env.JWT_ACCESS_SECRET !== env.JWT_REFRESH_SECRET, {
