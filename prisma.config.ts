@@ -9,6 +9,9 @@ export default defineConfig({
     path: 'prisma/migrations',
   },
   datasource: {
-    url: process.env['POSTGRES_URL'] ?? SCHEMA_GENERATION_FALLBACK_URL,
+    url:
+      process.env['DATABASE_URL'] ??
+      process.env['POSTGRES_URL'] ??
+      SCHEMA_GENERATION_FALLBACK_URL,
   },
 });
