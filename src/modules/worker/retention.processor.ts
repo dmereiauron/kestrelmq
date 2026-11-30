@@ -7,7 +7,7 @@ import {
   MAINTENANCE_JOB_NAMES,
   MAINTENANCE_QUEUE,
 } from '../../common/queue/queue.constants.js';
-import { WorkspacePlan } from '../../generated/prisma/enums.js';
+import { DeliveryStatus, WorkspacePlan } from '../../generated/prisma/enums.js';
 import { DEFAULT_PLAN_LIMITS } from '../../common/billing/plan-entitlements.js';
 
 export const RETENTION_DAYS_BY_PLAN: Readonly<Record<WorkspacePlan, number>> = {
@@ -25,9 +25,24 @@ const ORDERED_PLANS: readonly WorkspacePlan[] = [
   WorkspacePlan.PRO,
 ];
 
+export const TERMINAL_DELIVERY_STATUSES: readonly DeliveryStatus[] = [
+  DeliveryStatus.DELIVERED,
+  DeliveryStatus.FAILED,
+  DeliveryStatus.CANCELED,
+];
+
+/** Rows created before this instant are past the plan's retention window. */
+export function resolveRetentionCutoff(plan: WorkspacePlan, nowMs: number): Date {
+  return new Date(nowMs - RETENTION_DAYS_BY_PLAN[plan] * MS_PER_DAY);
+}
+
 export interface RetentionCleanupResult {
+  /** Deleted `delivery_attempts` per plan. */
   readonly deletedByPlan: Readonly<Record<WorkspacePlan, number>>;
   readonly totalDeleted: number;
+  /** Deleted terminal `deliveries` per plan. */
+  readonly deletedDeliveriesByPlan: Readonly<Record<WorkspacePlan, number>>;
+  readonly totalDeliveriesDeleted: number;
 }
 
 @Processor(MAINTENANCE_QUEUE, {
@@ -84,60 +99,78 @@ export class RetentionProcessor extends WorkerHost implements OnModuleInit {
       [WorkspacePlan.FREE]: 0,
       [WorkspacePlan.PRO]: 0,
     };
-
-    let totalDeleted = 0;
+    const deletedDeliveriesByPlan: Record<WorkspacePlan, number> = {
+      [WorkspacePlan.FREE]: 0,
+      [WorkspacePlan.PRO]: 0,
+    };
 
     for (const plan of ORDERED_PLANS) {
-      const retentionDays = RETENTION_DAYS_BY_PLAN[plan];
-      const cutoffDate = new Date(nowMs - retentionDays * MS_PER_DAY);
+      const cutoffDate = resolveRetentionCutoff(plan, nowMs);
+      const expiredDeliveryWhere = {
+        createdAt: { lt: cutoffDate },
+        status: { in: [...TERMINAL_DELIVERY_STATUSES] },
+        workspace: { plan },
+      };
 
+      // Attempts first, in bounded batches, so the delivery delete never cascades a huge set.
       for (let batchIndex = 0; batchIndex < maxBatchesPerPlan; batchIndex += 1) {
         const expiredBatch = await this.#prismaService.deliveryAttempt.findMany({
-          where: {
-            createdAt: { lt: cutoffDate },
-            delivery: {
-              workspace: {
-                plan,
-              },
-            },
-          },
+          where: { createdAt: { lt: cutoffDate }, delivery: expiredDeliveryWhere },
           select: { id: true },
           orderBy: { createdAt: 'asc' },
           take: batchSize,
         });
-
         if (expiredBatch.length === 0) {
           break;
         }
-
         const { count } = await this.#prismaService.deliveryAttempt.deleteMany({
-          where: {
-            id: {
-              in: expiredBatch.map((item) => item.id),
-            },
-          },
+          where: { id: { in: expiredBatch.map((item) => item.id) } },
         });
-
         deletedByPlan[plan] += count;
-        totalDeleted += count;
+        if (expiredBatch.length < batchSize) {
+          break;
+        }
+      }
 
+      for (let batchIndex = 0; batchIndex < maxBatchesPerPlan; batchIndex += 1) {
+        const expiredBatch = await this.#prismaService.delivery.findMany({
+          where: expiredDeliveryWhere,
+          select: { id: true },
+          orderBy: { createdAt: 'asc' },
+          take: batchSize,
+        });
+        if (expiredBatch.length === 0) {
+          break;
+        }
+        const { count } = await this.#prismaService.delivery.deleteMany({
+          where: { id: { in: expiredBatch.map((item) => item.id) } },
+        });
+        deletedDeliveriesByPlan[plan] += count;
         if (expiredBatch.length < batchSize) {
           break;
         }
       }
     }
 
+    const totalDeleted = deletedByPlan[WorkspacePlan.FREE] + deletedByPlan[WorkspacePlan.PRO];
+    const totalDeliveriesDeleted =
+      deletedDeliveriesByPlan[WorkspacePlan.FREE] + deletedDeliveriesByPlan[WorkspacePlan.PRO];
+
     this.#logger.log(
       JSON.stringify({
         job: MAINTENANCE_JOB_NAMES.CLEANUP_DELIVERY_ATTEMPTS,
         totalDeleted,
         deletedByPlan,
+        totalDeliveriesDeleted,
+        deletedDeliveriesByPlan,
       }),
     );
 
     return {
       deletedByPlan,
       totalDeleted,
+      deletedDeliveriesByPlan,
+      totalDeliveriesDeleted,
     };
   }
 }

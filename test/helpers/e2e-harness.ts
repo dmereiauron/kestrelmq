@@ -22,8 +22,9 @@ export interface E2eEnvironment {
   readonly rulesService: RulesService;
   readonly sink: LocalWebhookSink;
   readonly apiBaseUrl: string;
-  readonly postgresContainer: StartedPostgreSqlContainer;
-  readonly redisContainer: StartedRedisContainer;
+  /** Undefined when `DATABASE_URL` + `REDIS_URL` point at pre-provisioned services (e.g. CI). */
+  readonly postgresContainer: StartedPostgreSqlContainer | undefined;
+  readonly redisContainer: StartedRedisContainer | undefined;
   stop(): Promise<void>;
 }
 
@@ -31,20 +32,37 @@ export async function startE2eEnvironment(options?: {
   readonly freeRateLimitMax?: number;
   readonly backoffScaleFactor?: number;
 }): Promise<E2eEnvironment> {
-  const ephemeralDbPassword = randomBytes(16).toString('hex');
+  const externalDatabaseUrl = process.env['DATABASE_URL'];
+  const externalRedisUrl = process.env['REDIS_URL'];
+  const useExternalServices =
+    externalDatabaseUrl !== undefined &&
+    externalDatabaseUrl !== '' &&
+    externalRedisUrl !== undefined &&
+    externalRedisUrl !== '';
 
-  const [postgresContainer, redisContainer, sink] = await Promise.all([
-    new PostgreSqlContainer('postgres:18-alpine')
-      .withDatabase('kestrelmq_e2e')
-      .withUsername('kestrelmq_e2e')
-      .withPassword(ephemeralDbPassword)
-      .start(),
-    new RedisContainer('redis:8.2-alpine').start(),
-    LocalWebhookSink.start(),
-  ]);
+  let postgresContainer: StartedPostgreSqlContainer | undefined;
+  let redisContainer: StartedRedisContainer | undefined;
+  let postgresUrl: string;
+  let redisUrl: string;
 
-  const postgresUrl = postgresContainer.getConnectionUri();
-  const redisUrl = redisContainer.getConnectionUrl();
+  const sink = await LocalWebhookSink.start();
+
+  if (useExternalServices) {
+    postgresUrl = externalDatabaseUrl;
+    redisUrl = externalRedisUrl;
+  } else {
+    const ephemeralDbPassword = randomBytes(16).toString('hex');
+    [postgresContainer, redisContainer] = await Promise.all([
+      new PostgreSqlContainer('postgres:18-alpine')
+        .withDatabase('kestrelmq_e2e')
+        .withUsername('kestrelmq_e2e')
+        .withPassword(ephemeralDbPassword)
+        .start(),
+      new RedisContainer('redis:8.2-alpine').start(),
+    ]);
+    postgresUrl = postgresContainer.getConnectionUri();
+    redisUrl = redisContainer.getConnectionUrl();
+  }
 
   process.env['NODE_ENV'] = 'test';
   // The local webhook sink listens on loopback; the SSRF address block-list must be bypassed for E2E only.
@@ -120,7 +138,7 @@ export async function startE2eEnvironment(options?: {
       await sink.close();
       await workerContext.close();
       await app.close();
-      await Promise.all([redisContainer.stop(), postgresContainer.stop()]);
+      await Promise.all([redisContainer?.stop(), postgresContainer?.stop()]);
     },
   };
 }

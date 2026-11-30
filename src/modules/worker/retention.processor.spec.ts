@@ -5,16 +5,22 @@ import {
   type CleanupDeliveryAttemptsJobPayload,
   MAINTENANCE_JOB_NAMES,
 } from '../../common/queue/queue.constants.js';
-import { WorkspacePlan } from '../../generated/prisma/enums.js';
+import { DeliveryStatus, WorkspacePlan } from '../../generated/prisma/enums.js';
 import {
   DAILY_RETENTION_CRON,
   type RetentionCleanupResult,
   RetentionProcessor,
+  resolveRetentionCutoff,
+  TERMINAL_DELIVERY_STATUSES,
 } from './retention.processor.js';
 
 function createHarness() {
   const findMany = vi.fn().mockResolvedValue([]);
   const deleteMany = vi.fn(async (args: { where: { id: { in: string[] } } }) => ({
+    count: args.where.id.in.length,
+  }));
+  const deliveryFindMany = vi.fn().mockResolvedValue([]);
+  const deliveryDeleteMany = vi.fn(async (args: { where: { id: { in: string[] } } }) => ({
     count: args.where.id.in.length,
   }));
   const upsertJobScheduler = vi.fn().mockResolvedValue({});
@@ -24,6 +30,10 @@ function createHarness() {
       deliveryAttempt: {
         findMany,
         deleteMany,
+      },
+      delivery: {
+        findMany: deliveryFindMany,
+        deleteMany: deliveryDeleteMany,
       },
     } as unknown as PrismaService,
     {
@@ -35,6 +45,8 @@ function createHarness() {
     processor,
     findMany,
     deleteMany,
+    deliveryFindMany,
+    deliveryDeleteMany,
     upsertJobScheduler,
   };
 }
@@ -62,7 +74,8 @@ describe('RetentionProcessor', () => {
   });
 
   it('purges expired delivery_attempts per plan retention window (FREE 7d, PRO 30d) in bounded batches', async () => {
-    const { processor, findMany, deleteMany } = createHarness();
+    const { processor, findMany, deleteMany, deliveryFindMany } = createHarness();
+    deliveryFindMany.mockResolvedValueOnce([{ id: 'd-1' }]).mockResolvedValueOnce([]);
     const fixedNow = Date.parse('2026-11-27T03:00:00.000Z');
 
     // FREE: 5 expired rows across 3 batches of size 2 ([2, 2, 1])
@@ -91,6 +104,11 @@ describe('RetentionProcessor', () => {
         [WorkspacePlan.PRO]: 2,
       },
       totalDeleted: 7,
+      deletedDeliveriesByPlan: {
+        [WorkspacePlan.FREE]: 1,
+        [WorkspacePlan.PRO]: 0,
+      },
+      totalDeliveriesDeleted: 1,
     });
 
     // Verify exact plan retention cutoffs:
@@ -99,7 +117,11 @@ describe('RetentionProcessor', () => {
     expect(findMany.mock.calls[0]?.[0]).toEqual({
       where: {
         createdAt: { lt: new Date('2026-11-20T03:00:00.000Z') },
-        delivery: { workspace: { plan: WorkspacePlan.FREE } },
+        delivery: {
+          createdAt: { lt: new Date('2026-11-20T03:00:00.000Z') },
+          status: { in: [DeliveryStatus.DELIVERED, DeliveryStatus.FAILED, DeliveryStatus.CANCELED] },
+          workspace: { plan: WorkspacePlan.FREE },
+        },
       },
       select: { id: true },
       orderBy: { createdAt: 'asc' },
@@ -108,7 +130,11 @@ describe('RetentionProcessor', () => {
     expect(findMany.mock.calls[3]?.[0]).toEqual({
       where: {
         createdAt: { lt: new Date('2026-10-28T03:00:00.000Z') },
-        delivery: { workspace: { plan: WorkspacePlan.PRO } },
+        delivery: {
+          createdAt: { lt: new Date('2026-10-28T03:00:00.000Z') },
+          status: { in: [DeliveryStatus.DELIVERED, DeliveryStatus.FAILED, DeliveryStatus.CANCELED] },
+          workspace: { plan: WorkspacePlan.PRO },
+        },
       },
       select: { id: true },
       orderBy: { createdAt: 'asc' },
@@ -116,6 +142,21 @@ describe('RetentionProcessor', () => {
     });
     expect(findMany).toHaveBeenCalledTimes(5);
     expect(deleteMany).toHaveBeenCalledTimes(4);
+    expect(deliveryFindMany).toHaveBeenCalledTimes(2);
+  });
+
+  it('computes plan retention cutoffs (FREE 7d, PRO 30d) and only targets terminal statuses', () => {
+    const now = Date.parse('2026-11-27T03:00:00.000Z');
+
+    expect(resolveRetentionCutoff(WorkspacePlan.FREE, now).toISOString()).toBe(
+      '2026-11-20T03:00:00.000Z',
+    );
+    expect(resolveRetentionCutoff(WorkspacePlan.PRO, now).toISOString()).toBe(
+      '2026-10-28T03:00:00.000Z',
+    );
+    expect([...TERMINAL_DELIVERY_STATUSES].sort()).toEqual(
+      [DeliveryStatus.CANCELED, DeliveryStatus.DELIVERED, DeliveryStatus.FAILED].sort(),
+    );
   });
 
   it('performs no deletes when no expired delivery_attempts exist and respects maxBatchesPerPlan ceiling', async () => {
@@ -140,5 +181,6 @@ describe('RetentionProcessor', () => {
     // 2 plans * 2 batches * 2 rows = 8 rows max
     expect(cappedResult.totalDeleted).toBe(8);
     expect(cappedHarness.deleteMany).toHaveBeenCalledTimes(4);
+    expect(cappedResult.totalDeliveriesDeleted).toBe(0);
   });
 });
