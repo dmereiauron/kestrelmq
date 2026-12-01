@@ -160,7 +160,7 @@ describe('DeliveryProcessor (@Processor("deliveries"))', () => {
         id: eventId,
         eventName: 'order.paid',
         direction: EventDirection.OUTBOUND,
-        recipient: { email: 'customer@kestrelmq.io' },
+        recipient: { email: 'customer@kestrelmq.dev' },
         payload: {
           orderId: 'ORD-77',
           customerName: 'Grace',
@@ -188,17 +188,17 @@ describe('DeliveryProcessor (@Processor("deliveries"))', () => {
 
     decryptCredentialsMock.mockReturnValueOnce({
       apiKey: mailgunKey,
-      domain: 'mg.kestrelmq.io',
-      fromEmail: 'noreply@kestrelmq.io',
+      domain: 'mg.kestrelmq.dev',
+      fromEmail: 'noreply@kestrelmq.dev',
     });
 
     const sendResult: ProviderSendResult = {
       provider: IntegrationProvider.MAILGUN,
       statusCode: 200,
       responseBody: JSON.stringify({
-        id: '<msg@mg.kestrelmq.io>',
+        id: '<msg@mg.kestrelmq.dev>',
         upstreamSecret: sensitivePayloadToken,
-        email: 'customer@kestrelmq.io',
+        email: 'customer@kestrelmq.dev',
       }),
       durationMs: 84,
     };
@@ -208,7 +208,7 @@ describe('DeliveryProcessor (@Processor("deliveries"))', () => {
 
     expect(providerSendMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        target: 'customer@kestrelmq.io',
+        target: 'customer@kestrelmq.dev',
         content: {
           subject: 'Receipt for ORD-77',
           body: '<h1>Hello Grace</h1>',
@@ -232,7 +232,7 @@ describe('DeliveryProcessor (@Processor("deliveries"))', () => {
     expect(attemptData.data.errorMessage).toBeNull();
     expect(attemptData.data.requestPayload.payload.resetToken).toBe(REDACTED_VALUE);
     expect(JSON.parse(attemptData.data.responseBody!)).toEqual({
-      id: '<msg@mg.kestrelmq.io>',
+      id: '<msg@mg.kestrelmq.dev>',
       upstreamSecret: REDACTED_VALUE,
       email: REDACTED_VALUE,
     });
@@ -532,7 +532,7 @@ describe('DeliveryProcessor (@Processor("deliveries"))', () => {
         id: eventId,
         eventName: 'user.welcome',
         direction: EventDirection.OUTBOUND,
-        recipient: { email: 'user@kestrelmq.io' },
+        recipient: { email: 'user@kestrelmq.dev' },
         payload: { name: 'No Subject Or Html' },
         inboundSource: null,
       },
@@ -553,8 +553,8 @@ describe('DeliveryProcessor (@Processor("deliveries"))', () => {
 
     decryptCredentialsMock.mockReturnValueOnce({
       apiKey: randomBytes(16).toString('hex'),
-      domain: 'mg.kestrelmq.io',
-      fromEmail: 'noreply@kestrelmq.io',
+      domain: 'mg.kestrelmq.dev',
+      fromEmail: 'noreply@kestrelmq.dev',
     });
 
     await expect(

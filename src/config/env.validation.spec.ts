@@ -72,10 +72,10 @@ describe('validateEnv', () => {
   it('accepts comma-separated CORS_ORIGINS and rejects blank values', () => {
     const parsed = validateEnv(
       buildValidEnv({
-        CORS_ORIGINS: 'http://localhost:3001, https://dashboard.kestrelmq.io',
+        CORS_ORIGINS: 'http://localhost:3001, https://dashboard.kestrelmq.dev',
       }),
     );
-    expect(parsed.CORS_ORIGINS).toBe('http://localhost:3001, https://dashboard.kestrelmq.io');
+    expect(parsed.CORS_ORIGINS).toBe('http://localhost:3001, https://dashboard.kestrelmq.dev');
 
     expect(() => validateEnv(buildValidEnv({ CORS_ORIGINS: '   ' }))).toThrow(
       /CORS_ORIGINS/,

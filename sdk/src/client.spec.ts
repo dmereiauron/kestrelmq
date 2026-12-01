@@ -46,7 +46,7 @@ describe('@kestrelmq/sdk — KestrelClient & KestrelApiError', () => {
     );
 
     const clientWithV1 = new KestrelClient({
-      baseUrl: 'https://api.kestrelmq.io/v1/',
+      baseUrl: 'https://api.kestrelmq.dev/v1/',
       apiKey: 'kmq_live_secret_token',
       fetch: fetchSpy,
     });
@@ -55,7 +55,7 @@ describe('@kestrelmq/sdk — KestrelClient & KestrelApiError', () => {
 
     expect(fetchSpy).toHaveBeenCalledOnce();
     const [calledUrl, calledInit] = fetchSpy.mock.calls[0]!;
-    expect(calledUrl).toBe('https://api.kestrelmq.io/v1/analytics/summary?window=7d');
+    expect(calledUrl).toBe('https://api.kestrelmq.dev/v1/analytics/summary?window=7d');
     const headers = calledInit?.headers as Record<string, string>;
     expect(headers['Authorization']).toBe('Bearer kmq_live_secret_token');
     expect(headers['X-API-Key']).toBe('kmq_live_secret_token');
@@ -98,7 +98,7 @@ describe('@kestrelmq/sdk — KestrelClient & KestrelApiError', () => {
     const result = await client.events.send({
       event: 'order.paid',
       payload: { orderId: 'ord_99', amount: 150 },
-      recipient: { email: 'ada@kestrelmq.io' },
+      recipient: { email: 'ada@kestrelmq.dev' },
       deliverAt: deliverAtDate,
       idempotencyKey: 'idem-123',
     });
@@ -118,7 +118,7 @@ describe('@kestrelmq/sdk — KestrelClient & KestrelApiError', () => {
     expect(parsedBody).toEqual({
       event: 'order.paid',
       payload: { orderId: 'ord_99', amount: 150 },
-      recipient: { email: 'ada@kestrelmq.io' },
+      recipient: { email: 'ada@kestrelmq.dev' },
       deliverAt: '2026-12-01T00:00:00.000Z',
       idempotencyKey: 'idem-123',
     });
@@ -217,7 +217,7 @@ describe('@kestrelmq/sdk — KestrelClient & KestrelApiError', () => {
 
   it('parses RFC 9457 application/problem+json errors into KestrelApiError and handles timeouts', async () => {
     const problemBody = {
-      type: 'https://errors.kestrelmq.io/too-many-requests',
+      type: 'https://errors.kestrelmq.dev/too-many-requests',
       title: 'Too Many Requests',
       status: 429,
       detail: 'Workspace rate limit exceeded',
@@ -264,7 +264,7 @@ describe('@kestrelmq/sdk — KestrelClient & KestrelApiError', () => {
     expect(caughtError).toBeInstanceOf(KestrelApiError);
     const apiErr = caughtError as KestrelApiError;
     expect(apiErr.status).toBe(429);
-    expect(apiErr.type).toBe('https://errors.kestrelmq.io/too-many-requests');
+    expect(apiErr.type).toBe('https://errors.kestrelmq.dev/too-many-requests');
     expect(apiErr.title).toBe('Too Many Requests');
     expect(apiErr.detail).toBe('Workspace rate limit exceeded');
     expect(apiErr.instance).toBe('/v1/events');

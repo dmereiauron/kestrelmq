@@ -230,7 +230,7 @@ describe('IngestionService & EventsController', () => {
       workspaceId,
       idempotencyKey: 'idem-order-1',
       eventName: 'order.paid',
-      recipient: { email: 'buyer@kestrelmq.io' },
+      recipient: { email: 'buyer@kestrelmq.dev' },
       payload: { orderId: 'ord_100', amount: 79.5 },
       scheduledFor: null,
       schemaWarnings: null,
@@ -263,7 +263,7 @@ describe('IngestionService & EventsController', () => {
       workspaceId,
       {
         event: 'order.paid',
-        recipient: { email: 'buyer@kestrelmq.io' },
+        recipient: { email: 'buyer@kestrelmq.dev' },
         payload: { orderId: 'ord_100', amount: 79.5 },
       },
       'idem-order-1',

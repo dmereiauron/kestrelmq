@@ -12,7 +12,7 @@ export class InferSchemaDto {
   @ApiProperty({
     type: 'object',
     additionalProperties: true,
-    example: { orderId: 'ord_123', amount: 99.5, customer: { email: 'ada@kestrelmq.io' } },
+    example: { orderId: 'ord_123', amount: 99.5, customer: { email: 'ada@kestrelmq.dev' } },
     description: 'Representative JSON payload used to infer Draft-07 JSON Schema and dot-paths',
   })
   @IsObject()

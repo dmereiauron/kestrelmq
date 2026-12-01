@@ -394,7 +394,7 @@ X-RateLimit-Remaining: 0
 Retry-After: 17
 
 {
-  "type": "https://errors.kestrelmq.io/too-many-requests",
+  "type": "https://errors.kestrelmq.dev/too-many-requests",
   "title": "Too Many Requests",
   "status": 429,
   "detail": "Workspace rate limit exceeded",

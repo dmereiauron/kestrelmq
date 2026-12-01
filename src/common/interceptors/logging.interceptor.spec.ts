@@ -65,7 +65,7 @@ describe('LoggingInterceptor', () => {
 
     const rawSecret = randomBytes(16).toString('hex');
     const circularBody: Record<string, unknown> = {
-      email: 'ops@kestrelmq.io',
+      email: 'ops@kestrelmq.dev',
       phone: '+15550199',
       password: rawSecret,
       apiKey: `kmq_live_${rawSecret}`,
@@ -94,7 +94,7 @@ describe('LoggingInterceptor', () => {
         of({
           accessToken: rawSecret,
           refreshToken: rawSecret,
-          user: { email: 'ops@kestrelmq.io' },
+          user: { email: 'ops@kestrelmq.dev' },
         }),
     };
 

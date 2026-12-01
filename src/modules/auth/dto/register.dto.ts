@@ -3,7 +3,7 @@ import { IsEmail, IsNotEmpty, IsString, MaxLength, MinLength } from 'class-valid
 
 export class RegisterDto {
   @ApiProperty({
-    example: 'ada@kestrelmq.io',
+    example: 'ada@kestrelmq.dev',
     maxLength: 255,
     description: 'Unique user email address',
   })

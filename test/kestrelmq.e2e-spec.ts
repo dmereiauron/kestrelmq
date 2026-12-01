@@ -162,7 +162,7 @@ describe('KestrelMQ End-to-End Integration Suite (Testcontainers)', () => {
 
     // 1. Register user + login + refresh rotation
     const dynamicPassword = `Kestrel!${randomBytes(12).toString('hex')}`;
-    const email = `ada-${randomBytes(4).toString('hex')}@kestrelmq.io`;
+    const email = `ada-${randomBytes(4).toString('hex')}@kestrelmq.dev`;
 
     const registerRes = await httpJson<AuthTokenResponse>(env.apiBaseUrl, '/v1/auth/register', {
       method: 'POST',
@@ -366,7 +366,7 @@ describe('KestrelMQ End-to-End Integration Suite (Testcontainers)', () => {
     expect(anon.body).toEqual({ authenticated: false });
 
     const password = `Kestrel!${randomBytes(12).toString('hex')}`;
-    const email = `cookie-${randomBytes(4).toString('hex')}@kestrelmq.io`;
+    const email = `cookie-${randomBytes(4).toString('hex')}@kestrelmq.dev`;
     const registered = await httpJson<AuthTokenResponse>(env.apiBaseUrl, '/v1/auth/register', {
       method: 'POST',
       json: { email, password, fullName: 'Cookie User' },
@@ -889,7 +889,7 @@ describe('KestrelMQ End-to-End Integration Suite (Testcontainers)', () => {
 
     expect(rateLimitError).not.toBeNull();
     expect(rateLimitError?.status).toBe(429);
-    expect(rateLimitError?.type).toBe('https://errors.kestrelmq.io/too-many-requests');
+    expect(rateLimitError?.type).toBe('https://errors.kestrelmq.dev/too-many-requests');
     expect(rateLimitError?.retryAfterSec).not.toBeNull();
     expect(rateLimitError?.retryAfterSec).toBeGreaterThanOrEqual(1);
 
