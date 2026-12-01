@@ -8,6 +8,7 @@ import type { RedisService } from '../../common/redis/redis.service.js';
 import type { BillingMode, EnvConfig } from '../../config/env.validation.js';
 import { WorkspacePlan, WorkspaceRole } from '../../generated/prisma/enums.js';
 import type { DeliveryQuotaService } from '../billing/delivery-quota.service.js';
+import { HttpExceptionFilter } from '../../common/filters/http-exception.filter.js';
 import { FREE_WORKSPACE_LIMIT_REACHED } from './free-workspace-limit.exception.js';
 import { WorkspacesService } from './workspaces.service.js';
 
@@ -96,5 +97,86 @@ describe('WorkspacesService.createWorkspace free-workspace limit', () => {
     owned = [{ workspace: { plan: WorkspacePlan.FREE } }];
     await expect(build('self-hosted').createWorkspace('u1', { name: 'Many' })).resolves.toBeDefined();
     expect(findManyMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('WorkspacesService.createWorkspace first-workspace regression (cloud)', () => {
+  it('brand-new user: 1st creation succeeds (201 path), 2nd is 403 FREE_WORKSPACE_LIMIT_REACHED', async () => {
+    const memberships: { userId: string; role: WorkspaceRole; workspace: { plan: WorkspacePlan } }[] = [];
+    const findMany = vi.fn(async ({ where }: { where: { userId: string; role: WorkspaceRole } }) =>
+      memberships.filter((m) => m.userId === where.userId && m.role === where.role),
+    );
+    const create = vi.fn(
+      async ({ data }: { data: { name: string; slug: string; webhookSigningSecret: string; members: { create: { userId: string; role: WorkspaceRole } } } }) => {
+        memberships.push({ ...data.members.create, workspace: { plan: WorkspacePlan.FREE } });
+        return {
+          id: `ws-${memberships.length}`,
+          name: data.name,
+          slug: data.slug,
+          plan: WorkspacePlan.FREE,
+          webhookSigningSecret: data.webhookSigningSecret,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        };
+      },
+    );
+    const prisma = {
+      workspace: { findUnique: vi.fn().mockResolvedValue(null), create },
+      workspaceMember: { findMany },
+    } as unknown as PrismaService;
+    const redis = {
+      setNxEx: vi.fn().mockResolvedValue(true),
+      compareAndDel: vi.fn().mockResolvedValue(true),
+    } as unknown as RedisService;
+    const config: Record<string, unknown> = {
+      RATE_LIMIT_WINDOW_MS: 60_000,
+      RATE_LIMIT_FREE_MAX: 60,
+      RATE_LIMIT_PRO_MAX: 3_000,
+      BILLING_MODE: 'cloud',
+      ENCRYPTION_MASTER_KEY: randomBytes(32).toString('hex'),
+    };
+    const configService = { get: (key: string) => config[key] } as unknown as ConfigService<EnvConfig, true>;
+    const service = new WorkspacesService(
+      prisma,
+      new CryptoService(configService),
+      redis,
+      configService,
+      {} as unknown as DeliveryQuotaService,
+    );
+
+    expect(memberships).toHaveLength(0);
+    await expect(service.createWorkspace('new-user', { name: 'First' })).resolves.toMatchObject({
+      role: WorkspaceRole.OWNER,
+    });
+    expect(memberships).toHaveLength(1);
+
+    const error = await service.createWorkspace('new-user', { name: 'Second' }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ForbiddenException);
+
+    let status = 0;
+    let body: { code?: string } = {};
+    const response = {
+      status: (code: number) => {
+        status = code;
+        return response;
+      },
+      type: () => response,
+      json: (payload: { code?: string }) => {
+        body = payload;
+        return response;
+      },
+      setHeader: () => undefined,
+    };
+    const host = {
+      getType: () => 'http',
+      switchToHttp: () => ({
+        getResponse: () => response,
+        getRequest: () => ({ url: '/v1/workspaces', method: 'POST', headers: {} }),
+      }),
+    };
+    new HttpExceptionFilter().catch(error, host as never);
+    expect(status).toBe(403);
+    expect(body.code).toBe(FREE_WORKSPACE_LIMIT_REACHED);
+    expect(memberships).toHaveLength(1);
   });
 });
