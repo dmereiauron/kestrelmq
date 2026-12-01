@@ -165,6 +165,16 @@ describe('validateEnv', () => {
     );
   });
 
+  it('treats PUBLIC_API_URL as optional and validates it as an http(s) URL', () => {
+    expect(validateEnv(buildValidEnv()).PUBLIC_API_URL).toBeUndefined();
+    expect(validateEnv(buildValidEnv({ PUBLIC_API_URL: '' })).PUBLIC_API_URL).toBeUndefined();
+    expect(validateEnv(buildValidEnv({ PUBLIC_API_URL: 'https://api.example.com' })).PUBLIC_API_URL).toBe(
+      'https://api.example.com',
+    );
+    expect(() => validateEnv(buildValidEnv({ PUBLIC_API_URL: 'ftp://x' }))).toThrow(/PUBLIC_API_URL/);
+    expect(() => validateEnv(buildValidEnv({ PUBLIC_API_URL: 'nope' }))).toThrow(/PUBLIC_API_URL/);
+  });
+
   it('defaults ALLOW_PRIVATE_WEBHOOK_TARGETS to false, accepts it outside production, and rejects it in production', () => {
     expect(validateEnv(buildValidEnv()).ALLOW_PRIVATE_WEBHOOK_TARGETS).toBe(false);
     expect(

@@ -90,6 +90,7 @@ Receiving servers can verify authenticity and prevent replay attacks by rejectin
 1. **`users`** — System user accounts.
    - `id` (UUID, PK)
    - `email` (VARCHAR, UNIQUE)
+   - `normalized_email` (VARCHAR, UNIQUE, NULLABLE — anti-abuse canonical form; gmail dot/`+tag` collapsing; set when `BILLING_MODE=cloud`)
    - `password_hash` (VARCHAR — Argon2)
    - `full_name` (VARCHAR)
    - `created_at` (TIMESTAMP), `updated_at` (TIMESTAMP)

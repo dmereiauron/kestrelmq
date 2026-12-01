@@ -7,6 +7,7 @@ import { PinnedHttpClient } from './pinned-http.client.js';
 import {
   createPinnedLookup,
   isBlockedIpAddress,
+  isSandboxSinkUrl,
   parseSafeUrlShape,
   resolveAndValidateTarget,
   SsrfGuard,
@@ -308,5 +309,64 @@ describe('PinnedHttpClient', () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+});
+
+describe('sandbox sink SSRF exemption', () => {
+  const WS = '8d0f6f7e-2b0c-4f6e-9a55-0b6a3f1c2d11';
+  const ORIGIN = 'https://api.example.com';
+  const loopbackLookup = vi.fn(async () => [{ address: '10.0.0.5', family: 4 }]);
+  const guard = (publicApiUrl: string | undefined, allowPrivate = false): SsrfGuard =>
+    new SsrfGuard({
+      get: (key: string) => (key === 'PUBLIC_API_URL' ? publicApiUrl : allowPrivate),
+    } as unknown as ConfigService<EnvConfig, true>);
+
+  it('isSandboxSinkUrl only matches the exact sink path on the configured origin', () => {
+    expect(isSandboxSinkUrl(new URL(`${ORIGIN}/v1/sandbox/sink/${WS}`), ORIGIN)).toBe(true);
+    expect(isSandboxSinkUrl(new URL(`${ORIGIN}/v1/sandbox/sink/${WS}`), undefined)).toBe(false);
+    expect(isSandboxSinkUrl(new URL(`http://api.example.com/v1/sandbox/sink/${WS}`), ORIGIN)).toBe(false);
+    expect(isSandboxSinkUrl(new URL(`https://evil.example.com/v1/sandbox/sink/${WS}`), ORIGIN)).toBe(false);
+    expect(isSandboxSinkUrl(new URL(`${ORIGIN}/v1/sandbox/sink/${WS}/config`), ORIGIN)).toBe(false);
+    expect(isSandboxSinkUrl(new URL(`${ORIGIN}/v1/sandbox/sink/${WS}?simulate=500`), ORIGIN)).toBe(true);
+    expect(isSandboxSinkUrl(new URL(`${ORIGIN}/v1/sandbox/sink/${WS}?simulate=timeout`), ORIGIN)).toBe(true);
+    expect(isSandboxSinkUrl(new URL(`${ORIGIN}/v1/sandbox/sink/${WS}?x=1`), ORIGIN)).toBe(false);
+    expect(isSandboxSinkUrl(new URL(`${ORIGIN}/v1/sandbox/sink/${WS}?simulate=500&x=1`), ORIGIN)).toBe(false);
+    expect(isSandboxSinkUrl(new URL(`${ORIGIN}/v1/sandbox/sink/${WS}?simulate=bogus`), ORIGIN)).toBe(false);
+    expect(isSandboxSinkUrl(new URL(`${ORIGIN}/v1/sandbox/sink/not-a-uuid`), ORIGIN)).toBe(false);
+    expect(isSandboxSinkUrl(new URL(`${ORIGIN}/v1/sandbox/sink/${WS}/../../admin`), ORIGIN)).toBe(false);
+    expect(isSandboxSinkUrl(new URL(`${ORIGIN}/v1/workspaces`), ORIGIN)).toBe(false);
+  });
+
+  it('allows the sink even when it resolves to a private address (production, ALLOW_PRIVATE=false) and still pins DNS', async () => {
+    const target = await resolveAndValidateTarget(`${ORIGIN}/v1/sandbox/sink/${WS}`, {
+      lookup: loopbackLookup,
+      sandboxSinkOrigin: ORIGIN,
+    });
+    expect(target.addresses).toEqual([{ address: '10.0.0.5', family: 4 }]);
+  });
+
+  it('keeps every other private/loopback/metadata target blocked, including other paths on the API origin', async () => {
+    const strict = guard(ORIGIN);
+    await expect(strict.resolveAndValidate('http://127.0.0.1/v1/sandbox/sink/' + WS)).rejects.toBeInstanceOf(
+      SsrfViolationError,
+    );
+    await expect(strict.resolveAndValidate('http://169.254.169.254/latest/meta-data')).rejects.toBeInstanceOf(
+      SsrfViolationError,
+    );
+    await expect(
+      resolveAndValidateTarget(`${ORIGIN}/v1/workspaces`, { lookup: loopbackLookup, sandboxSinkOrigin: ORIGIN }),
+    ).rejects.toBeInstanceOf(SsrfViolationError);
+  });
+
+  it('allows a localhost self-host sink URL when PUBLIC_API_URL points at it', async () => {
+    const selfHost = guard('http://localhost:3000');
+    await expect(
+      selfHost.resolveAndValidate(`http://127.0.0.1:3000/v1/sandbox/sink/${WS}`),
+    ).rejects.toBeInstanceOf(SsrfViolationError);
+    await expect(
+      resolveAndValidateTarget(`http://127.0.0.1:3000/v1/sandbox/sink/${WS}`, {
+        sandboxSinkOrigin: 'http://127.0.0.1:3000',
+      }),
+    ).resolves.toMatchObject({ hostname: '127.0.0.1' });
   });
 });

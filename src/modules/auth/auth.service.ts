@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   Logger,
@@ -10,9 +11,10 @@ import { argon2id, hash as argon2Hash, verify as argon2Verify } from 'argon2';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import { RedisService } from '../../common/redis/redis.service.js';
-import type { EnvConfig } from '../../config/env.validation.js';
+import type { BillingMode, EnvConfig } from '../../config/env.validation.js';
 import type { LoginDto } from './dto/login.dto.js';
 import type { RegisterDto } from './dto/register.dto.js';
+import { isDisposableEmailDomain, normalizeEmailForUniqueness } from './utils/email-policy.util.js';
 import type {
   AuthTokenResponse,
   JwtAccessPayload,
@@ -64,6 +66,7 @@ export class AuthService {
   readonly #accessTtlSec: number;
   readonly #refreshTtlSec: number;
   readonly #dummyPasswordHashPromise: Promise<string>;
+  readonly #billingMode: BillingMode;
 
   constructor(
     prismaService: PrismaService,
@@ -78,6 +81,7 @@ export class AuthService {
     this.#refreshSecret = configService.get('JWT_REFRESH_SECRET', { infer: true });
     this.#accessTtlSec = configService.get('JWT_ACCESS_TTL_SEC', { infer: true });
     this.#refreshTtlSec = configService.get('JWT_REFRESH_TTL_SEC', { infer: true });
+    this.#billingMode = configService.get('BILLING_MODE', { infer: true });
     this.#dummyPasswordHashPromise = argon2Hash(randomBytes(32), { type: argon2id });
   }
 
@@ -85,10 +89,25 @@ export class AuthService {
     const normalizedEmail = dto.email.trim().toLowerCase();
     const trimmedFullName = dto.fullName.trim();
 
-    const existing = await this.#prismaService.user.findUnique({
-      where: { email: normalizedEmail },
-      select: { id: true },
-    });
+    let uniquenessKey: string | null = null;
+    if (this.#billingMode === 'cloud') {
+      if (isDisposableEmailDomain(normalizedEmail)) {
+        throw new BadRequestException('Disposable email addresses are not allowed');
+      }
+      uniquenessKey = normalizeEmailForUniqueness(normalizedEmail);
+    }
+
+    const existing =
+      (await this.#prismaService.user.findUnique({
+        where: { email: normalizedEmail },
+        select: { id: true },
+      })) ??
+      (uniquenessKey !== null
+        ? await this.#prismaService.user.findUnique({
+            where: { normalizedEmail: uniquenessKey },
+            select: { id: true },
+          })
+        : null);
     if (existing) {
       throw new ConflictException('A user with this email already exists');
     }
@@ -100,6 +119,7 @@ export class AuthService {
       createdUser = await this.#prismaService.user.create({
         data: {
           email: normalizedEmail,
+          normalizedEmail: uniquenessKey,
           passwordHash,
           fullName: trimmedFullName,
         },

@@ -54,6 +54,13 @@ export const envSchema = z
     BILLING_MODE: z.enum(BILLING_MODES).default('self-hosted'),
     BACKOFF_SCALE_FACTOR: z.coerce.number().positive().default(1),
     ALLOW_PRIVATE_WEBHOOK_TARGETS: z.stringbool().default(false),
+    /** Public origin of this API (e.g. https://api.example.com). Enables the built-in sandbox sink as a webhook target. */
+    PUBLIC_API_URL: z
+      .string()
+      .trim()
+      .optional()
+      .transform((val) => (val && val.length > 0 ? val : undefined))
+      .pipe(z.url({ protocol: /^https?$/, error: 'PUBLIC_API_URL must be a valid http(s) URL' }).optional()),
     WORKER_SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().positive().default(25_000),
     RESEND_API_KEY: z
       .string()

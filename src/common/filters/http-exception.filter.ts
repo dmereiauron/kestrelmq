@@ -19,6 +19,8 @@ export interface ProblemDetails {
   readonly detail: string;
   readonly instance: string;
   readonly timestamp: string;
+  /** Stable machine-readable error code (RFC 9457 extension member), when the exception carries one. */
+  readonly code?: string;
   readonly errors?: readonly string[];
 }
 
@@ -69,10 +71,17 @@ export class HttpExceptionFilter implements ExceptionFilter {
     let status = HttpStatus.INTERNAL_SERVER_ERROR;
     let detail = 'An unexpected internal server error occurred';
     let validationErrors: readonly string[] | undefined;
+    let code: string | undefined;
 
     if (exception instanceof HttpException) {
       status = exception.getStatus();
       const rawResponse = exception.getResponse();
+      if (typeof rawResponse === 'object' && rawResponse !== null) {
+        const codeField = (rawResponse as Record<string, unknown>)['code'];
+        if (typeof codeField === 'string' && codeField.length > 0) {
+          code = codeField;
+        }
+      }
 
       if (typeof rawResponse === 'string') {
         detail = rawResponse;
@@ -120,6 +129,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
       detail,
       instance,
       timestamp,
+      ...(code !== undefined ? { code } : {}),
       ...(validationErrors !== undefined && validationErrors.length > 0
         ? { errors: validationErrors }
         : {}),
