@@ -2,6 +2,7 @@ import { DelayedError, type Job, type Queue, UnrecoverableError } from 'bullmq';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Logger } from '@nestjs/common';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CryptoService } from '../../common/crypto/crypto.service.js';
 import type { PrismaService } from '../../common/prisma/prisma.service.js';
 import type {
   DeliveryJobPayload,
@@ -15,6 +16,7 @@ import {
   IntegrationChannel,
   IntegrationProvider,
 } from '../../generated/prisma/enums.js';
+import type { CircuitBreakerService } from '../integrations/circuit-breaker.service.js';
 import type { IntegrationsService } from '../integrations/integrations.service.js';
 import {
   ProviderConfigurationError,
@@ -58,6 +60,9 @@ describe('DeliveryProcessor (@Processor("deliveries"))', () => {
   let decryptCredentialsMock: ReturnType<typeof vi.fn>;
   let providerSendMock: ReturnType<typeof vi.fn>;
   let dlqAddMock: ReturnType<typeof vi.fn>;
+  let decryptSecretMock: ReturnType<typeof vi.fn>;
+  let breakerFailureMock: ReturnType<typeof vi.fn>;
+  let breakerResetMock: ReturnType<typeof vi.fn>;
 
   let templatesService: TemplatesService;
   let rulesService: RulesService;
@@ -65,6 +70,9 @@ describe('DeliveryProcessor (@Processor("deliveries"))', () => {
 
   beforeEach(() => {
     deliveryFindUniqueMock = vi.fn();
+    decryptSecretMock = vi.fn();
+    breakerFailureMock = vi.fn().mockResolvedValue(false);
+    breakerResetMock = vi.fn().mockResolvedValue(undefined);
     deliveryUpdateMock = vi.fn().mockResolvedValue({});
     attemptCreateMock = vi.fn().mockResolvedValue({});
 
@@ -123,6 +131,11 @@ describe('DeliveryProcessor (@Processor("deliveries"))', () => {
       rulesService,
       providerFactory,
       dlqQueue,
+      { decrypt: decryptSecretMock } as unknown as CryptoService,
+      {
+        recordFailure: breakerFailureMock,
+        reset: breakerResetMock,
+      } as unknown as CircuitBreakerService,
     );
   });
 
@@ -686,5 +699,151 @@ describe('DeliveryProcessor (@Processor("deliveries"))', () => {
       blockedAddress: '169.254.169.254',
     });
     warnSpy.mockRestore();
+  });
+
+  describe('circuit breaker & rotation grace wiring', () => {
+    const buildDelivery = (overrides: Record<string, unknown> = {}) => {
+      const workspaceId = randomUUID();
+      const eventId = randomUUID();
+      const deliveryId = randomUUID();
+      return {
+        ids: { deliveryId, workspaceId, eventId },
+        record: {
+          id: deliveryId,
+          workspaceId,
+          eventId,
+          status: DeliveryStatus.PENDING,
+          attemptCount: 0,
+          maxAttempts: 5,
+          workspace: {
+            webhookSigningSecret: 'whsec_current',
+            previousSigningSecretEncrypted: null,
+            previousSigningSecretExpiresAt: null,
+          },
+          event: {
+            id: eventId,
+            eventName: 'order.paid',
+            direction: EventDirection.OUTBOUND,
+            recipient: {},
+            payload: { orderId: 'ORD-1' },
+            inboundSource: null,
+          },
+          routingRule: null,
+          integration: {
+            id: randomUUID(),
+            name: 'Orders hook',
+            channel: IntegrationChannel.WEBHOOK,
+            provider: IntegrationProvider.CUSTOM_WEBHOOK,
+            encryptedCredentials: 'enc',
+            iv: 'iv',
+            authTag: 'tag',
+            isActive: true,
+          },
+          ...overrides,
+        },
+      };
+    };
+    const failure = (statusCode: number | null, retryable: boolean) =>
+      new ProviderDeliveryError({
+        provider: IntegrationProvider.CUSTOM_WEBHOOK,
+        message: statusCode === null ? 'timeout' : `HTTP ${statusCode}`,
+        retryable,
+        statusCode,
+        responseBody: null,
+        durationMs: 5,
+      });
+
+    beforeEach(() => {
+      decryptCredentialsMock.mockReturnValue({ url: 'https://hooks.client.io/orders' });
+    });
+
+    it('resets the failure counter on a 2xx delivery', async () => {
+      const { ids, record } = buildDelivery();
+      deliveryFindUniqueMock.mockResolvedValueOnce(record);
+      providerSendMock.mockResolvedValueOnce({
+        provider: IntegrationProvider.CUSTOM_WEBHOOK,
+        statusCode: 204,
+        responseBody: '',
+        durationMs: 3,
+      });
+
+      await processor.process(makeJob(ids));
+
+      expect(breakerResetMock).toHaveBeenCalledWith(record.integration.id);
+      expect(breakerFailureMock).not.toHaveBeenCalled();
+    });
+
+    it('records 5xx, timeout/network and terminal 4xx failures with the integration identity', async () => {
+      for (const error of [failure(503, true), failure(null, true), failure(404, false)]) {
+        breakerFailureMock.mockClear();
+        const { ids, record } = buildDelivery();
+        deliveryFindUniqueMock.mockResolvedValueOnce(record);
+        providerSendMock.mockRejectedValueOnce(error);
+
+        await expect(processor.process(makeJob(ids))).rejects.toThrow();
+
+        expect(breakerFailureMock).toHaveBeenCalledWith(
+          { id: record.integration.id, workspaceId: ids.workspaceId, name: 'Orders hook' },
+          error.message,
+        );
+      }
+    });
+
+    it('ignores 429 and configuration errors (not endpoint-health signals)', async () => {
+      for (const error of [failure(429, true), new ProviderConfigurationError(IntegrationProvider.CUSTOM_WEBHOOK, 'bad')]) {
+        const { ids, record } = buildDelivery();
+        deliveryFindUniqueMock.mockResolvedValueOnce(record);
+        providerSendMock.mockRejectedValueOnce(error);
+
+        await expect(processor.process(makeJob(ids))).rejects.toThrow();
+      }
+      expect(breakerFailureMock).not.toHaveBeenCalled();
+    });
+
+    it('passes the decrypted previous secret to the adapter only while the grace window is open', async () => {
+      const open = buildDelivery({
+        workspace: {
+          webhookSigningSecret: 'whsec_current',
+          previousSigningSecretEncrypted: 'packed-old',
+          previousSigningSecretExpiresAt: new Date(Date.now() + 3_600_000),
+        },
+      });
+      decryptSecretMock.mockReturnValueOnce('whsec_old');
+      deliveryFindUniqueMock.mockResolvedValueOnce(open.record);
+      providerSendMock.mockResolvedValueOnce({
+        provider: IntegrationProvider.CUSTOM_WEBHOOK,
+        statusCode: 200,
+        responseBody: '',
+        durationMs: 1,
+      });
+      await processor.process(makeJob(open.ids));
+      expect(decryptSecretMock).toHaveBeenCalledWith('packed-old');
+      expect(providerSendMock.mock.calls[0]![0]).toMatchObject({
+        metadata: { workspaceSigningSecret: 'whsec_current', previousSigningSecret: 'whsec_old' },
+      });
+
+      providerSendMock.mockClear();
+      decryptSecretMock.mockClear();
+      const expired = buildDelivery({
+        workspace: {
+          webhookSigningSecret: 'whsec_current',
+          previousSigningSecretEncrypted: 'packed-old',
+          previousSigningSecretExpiresAt: new Date(Date.now() - 1_000),
+        },
+      });
+      deliveryFindUniqueMock.mockResolvedValueOnce(expired.record);
+      providerSendMock.mockResolvedValueOnce({
+        provider: IntegrationProvider.CUSTOM_WEBHOOK,
+        statusCode: 200,
+        responseBody: '',
+        durationMs: 1,
+      });
+      await processor.process(makeJob(expired.ids));
+      expect(decryptSecretMock).not.toHaveBeenCalled();
+      expect(
+        (providerSendMock.mock.calls[0]![0] as { metadata: { previousSigningSecret?: string } }).metadata
+          .previousSigningSecret,
+      ).toBeUndefined();
+    });
   });
 });

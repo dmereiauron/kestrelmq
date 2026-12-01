@@ -17,6 +17,8 @@ export interface ProviderSendMetadata {
   readonly eventName?: string;
   readonly deliveryId?: string;
   readonly workspaceSigningSecret?: string;
+  /** Rotated-out secret still inside its grace window; adds a second `v1=` entry to the signature header. */
+  readonly previousSigningSecret?: string;
   readonly timestampSec?: number;
 }
 

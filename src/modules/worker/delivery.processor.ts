@@ -2,6 +2,7 @@ import { InjectQueue, Processor, WorkerHost } from '@nestjs/bullmq';
 import { Logger } from '@nestjs/common';
 import { DelayedError, type Job, type Queue, UnrecoverableError } from 'bullmq';
 import { performance } from 'node:perf_hooks';
+import { CryptoService } from '../../common/crypto/crypto.service.js';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import {
   DELIVERIES_DLQ_QUEUE,
@@ -21,6 +22,7 @@ import {
   EventDirection,
   IntegrationProvider,
 } from '../../generated/prisma/enums.js';
+import { CircuitBreakerService } from '../integrations/circuit-breaker.service.js';
 import { IntegrationsService } from '../integrations/integrations.service.js';
 import {
   ProviderConfigurationError,
@@ -29,12 +31,19 @@ import {
 } from '../providers/errors/provider-delivery.error.js';
 import { ProviderFactory } from '../providers/provider.factory.js';
 import type { ProviderCredentials } from '../providers/schemas/provider-credentials.schema.js';
+import { resolveActivePreviousSecret } from '../workspaces/utils/previous-signing-secret.util.js';
 import { RulesService } from '../rules/rules.service.js';
 import { TemplateResolutionError, TemplatesService } from '../templates/templates.service.js';
 import { computeBackoffDelayMs, kestrelBackoffStrategy } from './utils/backoff.util.js';
 
 const MAX_STORED_RESPONSE_BODY_CHARS = 16_384;
 const INBOUND_EGRESS_WINDOW_MS = 1_000;
+
+interface WorkspaceSigningFields {
+  readonly webhookSigningSecret: string;
+  readonly previousSigningSecretEncrypted: string | null;
+  readonly previousSigningSecretExpiresAt: Date | null;
+}
 
 interface ClassifiedDeliveryError {
   readonly retryable: boolean;
@@ -76,6 +85,17 @@ function truncateOptionalText(value: string | null | undefined): string | null {
 function sanitizeResponseBody(value: string | null | undefined): string | null {
   const masked = maskSensitiveJsonString(value, { maskPii: true });
   return truncateOptionalText(masked);
+}
+
+/**
+ * Circuit-breaker failures: timeouts/network errors, 5xx, and terminal (non-retryable) endpoint responses.
+ * Configuration, SSRF and template errors are not endpoint-health signals and never count.
+ */
+function countsTowardCircuitBreaker(error: unknown): boolean {
+  return (
+    error instanceof ProviderDeliveryError &&
+    (error.statusCode === null || error.statusCode >= 500 || !error.retryable)
+  );
 }
 
 function classifyDeliveryError(
@@ -133,6 +153,8 @@ export class DeliveryProcessor extends WorkerHost {
   readonly #rulesService: RulesService;
   readonly #providerFactory: ProviderFactory;
   readonly #dlqQueue: Queue<DlqJobPayload, unknown, string>;
+  readonly #cryptoService: CryptoService;
+  readonly #circuitBreaker: CircuitBreakerService;
 
   constructor(
     prismaService: PrismaService,
@@ -142,6 +164,8 @@ export class DeliveryProcessor extends WorkerHost {
     rulesService: RulesService,
     providerFactory: ProviderFactory,
     @InjectQueue(DELIVERIES_DLQ_QUEUE) dlqQueue: Queue<DlqJobPayload, unknown, string>,
+    cryptoService: CryptoService,
+    circuitBreaker: CircuitBreakerService,
   ) {
     super();
     this.#prismaService = prismaService;
@@ -151,6 +175,8 @@ export class DeliveryProcessor extends WorkerHost {
     this.#rulesService = rulesService;
     this.#providerFactory = providerFactory;
     this.#dlqQueue = dlqQueue;
+    this.#cryptoService = cryptoService;
+    this.#circuitBreaker = circuitBreaker;
   }
 
   override async process(
@@ -163,6 +189,8 @@ export class DeliveryProcessor extends WorkerHost {
         workspace: {
           select: {
             webhookSigningSecret: true,
+            previousSigningSecretEncrypted: true,
+            previousSigningSecretExpiresAt: true,
           },
         },
         event: {
@@ -271,6 +299,10 @@ export class DeliveryProcessor extends WorkerHost {
           },
         });
       });
+
+      if (delivery.event.direction === EventDirection.OUTBOUND && delivery.integration) {
+        await this.#circuitBreaker.reset(delivery.integration.id);
+      }
     } catch (error: unknown) {
       if (error instanceof DelayedError) {
         throw error;
@@ -293,6 +325,21 @@ export class DeliveryProcessor extends WorkerHost {
         );
       }
       const safeRequestPayload = toSafePrismaJsonObject(requestSnapshot);
+
+      if (
+        delivery.event.direction === EventDirection.OUTBOUND &&
+        delivery.integration &&
+        countsTowardCircuitBreaker(error)
+      ) {
+        await this.#circuitBreaker.recordFailure(
+          {
+            id: delivery.integration.id,
+            workspaceId: delivery.workspaceId,
+            name: delivery.integration.name,
+          },
+          classified.message,
+        );
+      }
 
       if (!classified.retryable) {
         await this.#recordFailedAttempt({
@@ -361,7 +408,7 @@ export class DeliveryProcessor extends WorkerHost {
   async #executeOutboundDelivery(
     delivery: {
       readonly id: string;
-      readonly workspace: { readonly webhookSigningSecret: string };
+      readonly workspace: WorkspaceSigningFields;
       readonly event: { readonly id: string; readonly eventName: string };
       readonly routingRule: {
         readonly targetOverride: string | null;
@@ -372,6 +419,7 @@ export class DeliveryProcessor extends WorkerHost {
       } | null;
       readonly integration: {
         readonly id: string;
+        readonly name: string;
         readonly channel: import('../../generated/prisma/enums.js').IntegrationChannel;
         readonly provider: IntegrationProvider;
         readonly encryptedCredentials: string;
@@ -433,6 +481,7 @@ export class DeliveryProcessor extends WorkerHost {
         eventName: delivery.event.eventName,
         deliveryId: delivery.id,
         workspaceSigningSecret: delivery.workspace.webhookSigningSecret,
+        previousSigningSecret: this.#resolvePreviousSecret(delivery.workspace),
       },
     });
   }
@@ -440,7 +489,7 @@ export class DeliveryProcessor extends WorkerHost {
   async #executeInboundForwarding(
     delivery: {
       readonly id: string;
-      readonly workspace: { readonly webhookSigningSecret: string };
+      readonly workspace: WorkspaceSigningFields;
       readonly event: {
         readonly id: string;
         readonly eventName: string;
@@ -476,6 +525,7 @@ export class DeliveryProcessor extends WorkerHost {
         eventName: delivery.event.eventName,
         deliveryId: delivery.id,
         workspaceSigningSecret: delivery.workspace.webhookSigningSecret,
+        previousSigningSecret: this.#resolvePreviousSecret(delivery.workspace),
       },
     });
   }
@@ -510,6 +560,16 @@ export class DeliveryProcessor extends WorkerHost {
         },
       });
     });
+  }
+
+  #resolvePreviousSecret(workspace: WorkspaceSigningFields): string | undefined {
+    try {
+      return resolveActivePreviousSecret(workspace, (packed) => this.#cryptoService.decrypt(packed));
+    } catch {
+      // An undecryptable previous secret must never block delivery; fall back to the current secret only.
+      this.#logger.warn('Ignoring undecryptable previous webhook signing secret');
+      return undefined;
+    }
   }
 
   async #enqueueDlqSafely(payload: DlqJobPayload): Promise<void> {

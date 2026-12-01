@@ -58,3 +58,36 @@ describe('QuotaAlertProcessor', () => {
     ).resolves.toBeUndefined();
   });
 });
+
+describe('QuotaAlertProcessor integration pause alerts', () => {
+  it('mails owners/admins when the circuit breaker auto-pauses an integration', async () => {
+    const send = vi.fn().mockResolvedValue(undefined);
+    const prisma = {
+      workspace: {
+        findUnique: vi.fn().mockResolvedValue({
+          name: 'Acme',
+          members: [{ user: { email: 'owner@acme.test' } }],
+        }),
+      },
+    } as unknown as PrismaService;
+    const pausedJob = {
+      name: 'integration-paused-alert',
+      data: {
+        workspaceId: 'ws-1',
+        integrationId: 'int-1',
+        integrationName: 'Orders hook',
+        reason: 'Circuit breaker: 25 consecutive delivery failures.',
+        consecutiveFailures: 25,
+        pausedAt: '2026-12-01T12:00:00.000Z',
+      },
+    } as unknown as Job<QuotaAlertJobPayload, unknown, string>;
+
+    await new QuotaAlertProcessor(prisma, { send } as MailProviderPort).process(pausedJob);
+
+    const message = send.mock.calls[0]![0] as { to: string[]; subject: string; text: string };
+    expect(message.to).toEqual(['owner@acme.test']);
+    expect(message.subject).toContain('Orders hook');
+    expect(message.text).toContain('25 consecutive deliveries');
+    expect(message.text).toContain('"isActive": true');
+  });
+});

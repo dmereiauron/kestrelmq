@@ -90,14 +90,14 @@ enum InboundProviderType {
 
 /// 1. System user accounts
 model User {
-  id           String   @id @default(uuid()) @db.Uuid
-  email        String   @unique
+  id              String   @id @default(uuid()) @db.Uuid
+  email           String   @unique
   /// Canonical email for anti-abuse uniqueness (gmail dot/+tag collapsing). Populated when BILLING_MODE=cloud.
-  normalizedEmail String? @unique @map("normalized_email")
-  passwordHash String   @map("password_hash")
-  fullName     String   @map("full_name")
-  createdAt    DateTime @default(now()) @map("created_at")
-  updatedAt    DateTime @updatedAt @map("updated_at")
+  normalizedEmail String?  @unique @map("normalized_email")
+  passwordHash    String   @map("password_hash")
+  fullName        String   @map("full_name")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
 
   workspaceMembers WorkspaceMember[]
 
@@ -106,13 +106,16 @@ model User {
 
 /// 2. Isolated multi-tenant workspaces
 model Workspace {
-  id                   String        @id @default(uuid()) @db.Uuid
-  name                 String
-  slug                 String        @unique
-  plan                 WorkspacePlan @default(FREE)
-  webhookSigningSecret String        @map("webhook_signing_secret")
-  createdAt            DateTime      @default(now()) @map("created_at")
-  updatedAt            DateTime      @updatedAt @map("updated_at")
+  id                             String        @id @default(uuid()) @db.Uuid
+  name                           String
+  slug                           String        @unique
+  plan                           WorkspacePlan @default(FREE)
+  webhookSigningSecret           String        @map("webhook_signing_secret")
+  /// Outgoing signing secret (AES-256-GCM packed Base64) kept valid during the rotation grace window.
+  previousSigningSecretEncrypted String?       @map("previous_signing_secret_encrypted") @db.Text
+  previousSigningSecretExpiresAt DateTime?     @map("previous_signing_secret_expires_at")
+  createdAt                      DateTime      @default(now()) @map("created_at")
+  updatedAt                      DateTime      @updatedAt @map("updated_at")
 
   members        WorkspaceMember[]
   apiKeys        ApiKey[]
@@ -168,6 +171,9 @@ model Integration {
   iv                   String
   authTag              String              @map("auth_tag")
   isActive             Boolean             @default(true) @map("is_active")
+  /// Set when the circuit breaker auto-paused this integration (`is_active` is flipped to false).
+  pausedAt             DateTime?           @map("paused_at")
+  pausedReason         String?             @map("paused_reason")
   createdAt            DateTime            @default(now()) @map("created_at")
   updatedAt            DateTime            @updatedAt @map("updated_at")
 

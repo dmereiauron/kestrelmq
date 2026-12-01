@@ -152,6 +152,12 @@ export class RetentionProcessor extends WorkerHost implements OnModuleInit {
       }
     }
 
+    // Expired rotation-grace secrets are already ignored lazily at signing time; null them out here.
+    const { count: expiredSecretsCleared } = await this.#prismaService.workspace.updateMany({
+      where: { previousSigningSecretExpiresAt: { lte: new Date(nowMs) } },
+      data: { previousSigningSecretEncrypted: null, previousSigningSecretExpiresAt: null },
+    });
+
     const totalDeleted = deletedByPlan[WorkspacePlan.FREE] + deletedByPlan[WorkspacePlan.PRO];
     const totalDeliveriesDeleted =
       deletedDeliveriesByPlan[WorkspacePlan.FREE] + deletedDeliveriesByPlan[WorkspacePlan.PRO];
@@ -163,6 +169,7 @@ export class RetentionProcessor extends WorkerHost implements OnModuleInit {
         deletedByPlan,
         totalDeliveriesDeleted,
         deletedDeliveriesByPlan,
+        expiredSecretsCleared,
       }),
     );
 
