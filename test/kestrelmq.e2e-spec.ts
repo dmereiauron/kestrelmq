@@ -1289,6 +1289,19 @@ describe('KestrelMQ End-to-End Integration Suite (Testcontainers)', () => {
     expect(await postEvent(deletable.apiKey)).toBe(401);
     expect(await postMcp(deletable.apiKey)).toBe(401);
 
+    // member listing exposes real membership UUIDs
+    const listed = await httpJson<ReadonlyArray<{ readonly id: string; readonly userId: string; readonly role: string; readonly email: string }>>(
+      env.apiBaseUrl,
+      `/v1/workspaces/${wsId}/members`,
+      { method: 'GET', token: accessToken },
+    );
+    expect(listed.status).toBe(200);
+    const listedOwner = listed.body.find((m) => m.role === 'OWNER');
+    expect(listedOwner?.id).toMatch(/^[0-9a-f-]{36}$/);
+    expect((await env.prisma.workspaceMember.findUniqueOrThrow({ where: { id: listedOwner!.id } })).userId).toBe(listedOwner!.userId);
+    const unauth = await httpJson(env.apiBaseUrl, `/v1/workspaces/${wsId}/members`, { method: 'GET' });
+    expect(unauth.status).toBe(401);
+
     // sole OWNER guard
     const ownerMember = await env.prisma.workspaceMember.findFirstOrThrow({
       where: { workspaceId: wsId, role: 'OWNER' },
@@ -1311,5 +1324,23 @@ describe('KestrelMQ End-to-End Integration Suite (Testcontainers)', () => {
 
     const stillOwner = await env.prisma.workspaceMember.findUniqueOrThrow({ where: { id: ownerMember.id } });
     expect(stillOwner.role).toBe('OWNER');
+
+    // DB-level guard: direct SQL (bypassing the API) is rejected too
+    await expect(
+      env.prisma.$executeRaw`UPDATE workspace_members SET role = 'ADMIN' WHERE id = ${ownerMember.id}::uuid`,
+    ).rejects.toThrow(/SOLE_OWNER_DEMOTION_FORBIDDEN/);
+    await expect(
+      env.prisma.$executeRaw`DELETE FROM workspace_members WHERE id = ${ownerMember.id}::uuid`,
+    ).rejects.toThrow(/SOLE_OWNER_DEMOTION_FORBIDDEN/);
+    expect((await env.prisma.workspaceMember.findUniqueOrThrow({ where: { id: ownerMember.id } })).role).toBe('OWNER');
+
+    // with a second OWNER present, demotion is allowed
+    const extra = await env.prisma.user.create({
+      data: { email: `second-owner-${Date.now()}@example.com`, passwordHash: 'x', fullName: 'Second Owner' },
+    });
+    await env.prisma.workspaceMember.create({
+      data: { workspaceId: wsId, userId: extra.id, role: 'OWNER' },
+    });
+    await env.prisma.$executeRaw`UPDATE workspace_members SET role = 'ADMIN' WHERE id = ${ownerMember.id}::uuid`;
   });
 });

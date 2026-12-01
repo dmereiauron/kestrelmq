@@ -300,6 +300,24 @@ export class WorkspacesService {
     }
   }
 
+  /** Lists workspace memberships (oldest first) with the real membership UUID and user profile fields. */
+  async listMembers(workspaceId: string): Promise<WorkspaceMemberResponse[]> {
+    const members = await this.#prismaService.workspaceMember.findMany({
+      where: { workspaceId },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      include: { user: { select: { email: true, fullName: true } } },
+    });
+    return members.map((member) => ({
+      id: member.id,
+      workspaceId: member.workspaceId,
+      userId: member.userId,
+      email: member.user.email,
+      fullName: member.user.fullName,
+      role: member.role,
+      createdAt: member.createdAt,
+    }));
+  }
+
   async addMember(
     workspaceId: string,
     callerRole: WorkspaceRole,

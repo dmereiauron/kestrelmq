@@ -151,3 +151,42 @@ describe('WorkspacesService.updateMemberRole sole-owner guard', () => {
     });
   });
 });
+
+describe('WorkspacesService.listMembers', () => {
+  it('maps membership rows with the real membership id and user profile', async () => {
+    const workspaceId = randomUUID();
+    const row = {
+      id: randomUUID(),
+      workspaceId,
+      userId: randomUUID(),
+      role: WorkspaceRole.VIEWER,
+      createdAt: new Date('2026-12-01T00:00:00Z'),
+      user: { email: 'v@kestrelmq.io', fullName: 'V' },
+    };
+    const findMany = vi.fn(async () => [row]);
+    const config: Record<string, unknown> = { ENCRYPTION_MASTER_KEY: randomBytes(32).toString('hex') };
+    const configService = { get: (k: string) => config[k] } as unknown as ConfigService<EnvConfig, true>;
+    const service = new WorkspacesService(
+      { workspaceMember: { findMany } } as unknown as PrismaService,
+      new CryptoService(configService),
+      {} as unknown as RedisService,
+      configService,
+      {} as unknown as DeliveryQuotaService,
+    );
+
+    const result = await service.listMembers(workspaceId);
+
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { workspaceId } }));
+    expect(result).toEqual([
+      {
+        id: row.id,
+        workspaceId,
+        userId: row.userId,
+        email: 'v@kestrelmq.io',
+        fullName: 'V',
+        role: WorkspaceRole.VIEWER,
+        createdAt: row.createdAt,
+      },
+    ]);
+  });
+});
