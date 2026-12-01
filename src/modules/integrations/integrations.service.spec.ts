@@ -144,8 +144,8 @@ describe('IntegrationsService & IntegrationsController', () => {
       provider: IntegrationProvider.MAILGUN,
       credentials: {
         apiKey,
-        domain: 'mg.kestrelmq.io',
-        from: 'KestrelMQ <noreply@mg.kestrelmq.io>',
+        domain: 'mg.kestrelmq.dev',
+        from: 'KestrelMQ <noreply@mg.kestrelmq.dev>',
         region: 'US',
       },
     });
@@ -172,8 +172,8 @@ describe('IntegrationsService & IntegrationsController', () => {
     const decrypted = service.decryptIntegrationCredentials(persistedData!);
     expect(decrypted).toEqual({
       apiKey,
-      domain: 'mg.kestrelmq.io',
-      from: 'KestrelMQ <noreply@mg.kestrelmq.io>',
+      domain: 'mg.kestrelmq.dev',
+      from: 'KestrelMQ <noreply@mg.kestrelmq.dev>',
       region: 'US',
     });
   });

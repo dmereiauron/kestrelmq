@@ -43,7 +43,7 @@ describe('RequestContextMiddleware & extractCurrentUser', () => {
   it('extractCurrentUser returns request.user or throws UnauthorizedException', () => {
     const validUser = {
       userId: '11111111-1111-4111-8111-111111111111',
-      email: 'dev@kestrelmq.io',
+      email: 'dev@kestrelmq.dev',
       sessionId: '22222222-2222-4222-8222-222222222222',
     };
     const okCtx = {

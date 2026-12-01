@@ -170,7 +170,7 @@ describe('AuthService & AuthController', () => {
       JWT_REFRESH_TTL_SEC: 604800,
       NODE_ENV: 'production',
       COOKIE_SAMESITE: 'none',
-      COOKIE_DOMAIN: '.kestrelmq.io',
+      COOKIE_DOMAIN: '.kestrelmq.dev',
     };
 
     const configService = {
@@ -187,7 +187,7 @@ describe('AuthService & AuthController', () => {
     const { res, set } = fakeRes();
     const result = await authController.register(
       {
-        email: '  Founder@KestrelMQ.io ',
+        email: '  Founder@KestrelMQ.dev ',
         password: rawPassword,
         fullName: '  Ada Lovelace ',
       },
@@ -203,7 +203,7 @@ describe('AuthService & AuthController', () => {
           secure: true,
           sameSite: 'none',
           path: '/',
-          domain: '.kestrelmq.io',
+          domain: '.kestrelmq.dev',
           maxAge: 900_000,
         },
       },
@@ -215,13 +215,13 @@ describe('AuthService & AuthController', () => {
           secure: true,
           sameSite: 'none',
           path: '/v1/auth',
-          domain: '.kestrelmq.io',
+          domain: '.kestrelmq.dev',
           maxAge: 604_800_000,
         },
       },
     ]);
 
-    expect(result.user.email).toBe('founder@kestrelmq.io');
+    expect(result.user.email).toBe('founder@kestrelmq.dev');
     expect(result.user.fullName).toBe('Ada Lovelace');
     expect(result.expiresIn).toBe(900);
     expect(result.accessToken.split('.')).toHaveLength(3);
@@ -234,7 +234,7 @@ describe('AuthService & AuthController', () => {
     await expect(
       authController.register(
         {
-          email: 'founder@kestrelmq.io',
+          email: 'founder@kestrelmq.dev',
           password: rawPassword,
           fullName: 'Duplicate User',
         },
@@ -246,29 +246,29 @@ describe('AuthService & AuthController', () => {
   it('authenticates valid login credentials and rejects wrong password or unknown email with 401', async () => {
     const rawPassword = randomBytes(16).toString('hex');
     await authService.register({
-      email: 'ops@kestrelmq.io',
+      email: 'ops@kestrelmq.dev',
       password: rawPassword,
       fullName: 'Ops User',
     });
 
     const login = fakeRes();
     const loginRes = await authController.login(
-      { email: 'OPS@kestrelmq.io', password: rawPassword },
+      { email: 'OPS@kestrelmq.dev', password: rawPassword },
       login.res,
     );
-    expect(loginRes.user.email).toBe('ops@kestrelmq.io');
+    expect(loginRes.user.email).toBe('ops@kestrelmq.dev');
     expect(login.set.map((c) => c.name)).toEqual(['kmq_access', 'kmq_refresh']);
 
     await expect(
       authService.login({
-        email: 'ops@kestrelmq.io',
+        email: 'ops@kestrelmq.dev',
         password: randomBytes(16).toString('hex'),
       }),
     ).rejects.toThrow(UnauthorizedException);
 
     await expect(
       authService.login({
-        email: 'unknown@kestrelmq.io',
+        email: 'unknown@kestrelmq.dev',
         password: rawPassword,
       }),
     ).rejects.toThrow(UnauthorizedException);
@@ -277,7 +277,7 @@ describe('AuthService & AuthController', () => {
   it('rotates refresh tokens atomically and revokes entire session family upon token reuse detection', async () => {
     const rawPassword = randomBytes(16).toString('hex');
     const initial = await authService.register({
-      email: 'sec@kestrelmq.io',
+      email: 'sec@kestrelmq.dev',
       password: rawPassword,
       fullName: 'Security Engineer',
     });
@@ -320,7 +320,7 @@ describe('AuthService & AuthController', () => {
   it('revokes refresh session on logout and rejects access tokens passed to refresh', async () => {
     const rawPassword = randomBytes(16).toString('hex');
     const session = await authService.register({
-      email: 'logout@kestrelmq.io',
+      email: 'logout@kestrelmq.dev',
       password: rawPassword,
       fullName: 'Logout User',
     });
@@ -339,7 +339,7 @@ describe('AuthService & AuthController', () => {
     expect(cleared).toEqual([
       {
         name: 'kmq_access',
-        options: { httpOnly: true, secure: true, sameSite: 'none', path: '/', domain: '.kestrelmq.io' },
+        options: { httpOnly: true, secure: true, sameSite: 'none', path: '/', domain: '.kestrelmq.dev' },
       },
       {
         name: 'kmq_refresh',
@@ -348,7 +348,7 @@ describe('AuthService & AuthController', () => {
           secure: true,
           sameSite: 'none',
           path: '/v1/auth',
-          domain: '.kestrelmq.io',
+          domain: '.kestrelmq.dev',
         },
       },
     ]);
@@ -362,7 +362,7 @@ describe('AuthService & AuthController', () => {
 
   it('logs out via an expired access token (signature verified, expiry ignored)', async () => {
     const session = await authService.register({
-      email: 'expired@kestrelmq.io',
+      email: 'expired@kestrelmq.dev',
       password: randomBytes(16).toString('hex'),
       fullName: 'Expired User',
     });
@@ -380,7 +380,7 @@ describe('AuthService & AuthController', () => {
 
   it('GET /auth/session reports authenticated user for a valid kmq_access cookie and never throws otherwise', async () => {
     const session = await authService.register({
-      email: 'probe@kestrelmq.io',
+      email: 'probe@kestrelmq.dev',
       password: randomBytes(16).toString('hex'),
       fullName: 'Probe User',
     });
@@ -389,15 +389,15 @@ describe('AuthService & AuthController', () => {
       authController.session(fakeReq({ cookies: { kmq_access: session.accessToken } })),
     ).resolves.toEqual({
       authenticated: true,
-      user: { id: session.user.id, email: 'probe@kestrelmq.io', name: 'Probe User' },
+      user: { id: session.user.id, email: 'probe@kestrelmq.dev', name: 'Probe User' },
     });
 
     const expired = await jwtService.signAsync(
-      { sub: session.user.id, email: 'probe@kestrelmq.io', sid: randomUUID(), jti: randomUUID(), type: 'access' },
+      { sub: session.user.id, email: 'probe@kestrelmq.dev', sid: randomUUID(), jti: randomUUID(), type: 'access' },
       { secret: accessSecret, expiresIn: -10 },
     );
     const wrongType = await jwtService.signAsync(
-      { sub: session.user.id, email: 'probe@kestrelmq.io', sid: randomUUID(), jti: randomUUID(), type: 'refresh' },
+      { sub: session.user.id, email: 'probe@kestrelmq.dev', sid: randomUUID(), jti: randomUUID(), type: 'refresh' },
       { secret: accessSecret, expiresIn: 900 },
     );
     const cookieCases: ReadonlyArray<Record<string, string> | undefined> = [
@@ -417,7 +417,7 @@ describe('AuthService & AuthController', () => {
 
   it('GET /auth/me returns profile with workspaces for a valid kmq_access cookie and rejects missing/invalid cookies', async () => {
     const session = await authService.register({
-      email: 'me@kestrelmq.io',
+      email: 'me@kestrelmq.dev',
       password: randomBytes(16).toString('hex'),
       fullName: 'Me User',
     });
@@ -435,7 +435,7 @@ describe('AuthService & AuthController', () => {
 
     await expect(run({ kmq_access: session.accessToken })).resolves.toEqual({
       id: session.user.id,
-      email: 'me@kestrelmq.io',
+      email: 'me@kestrelmq.dev',
       name: 'Me User',
       workspaces: [{ ...workspace, role: 'OWNER' }],
     });
@@ -446,7 +446,7 @@ describe('AuthService & AuthController', () => {
   it('validates RegisterDto, LoginDto, and RefreshTokenDto constraints via class-validator', async () => {
     const validPassword = randomBytes(12).toString('hex');
     const validRegister = plainToInstance(RegisterDto, {
-      email: 'valid@kestrelmq.io',
+      email: 'valid@kestrelmq.dev',
       password: validPassword,
       fullName: 'Valid User',
     });
@@ -460,7 +460,7 @@ describe('AuthService & AuthController', () => {
     expect((await validate(invalidRegister)).length).toBeGreaterThanOrEqual(3);
 
     const validLogin = plainToInstance(LoginDto, {
-      email: 'valid@kestrelmq.io',
+      email: 'valid@kestrelmq.dev',
       password: validPassword,
     });
     expect(await validate(validLogin)).toHaveLength(0);

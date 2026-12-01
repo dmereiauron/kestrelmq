@@ -3,7 +3,7 @@ import type { ProblemDetails } from '../filters/http-exception.filter.js';
 
 export class ProblemDetailsDto implements ProblemDetails {
   @ApiProperty({
-    example: 'https://errors.kestrelmq.io/bad-request',
+    example: 'https://errors.kestrelmq.dev/bad-request',
     description: 'URI reference identifying the problem type (RFC 9457)',
   })
   readonly type!: string;

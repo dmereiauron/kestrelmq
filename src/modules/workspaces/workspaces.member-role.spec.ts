@@ -27,7 +27,7 @@ describe('WorkspacesService.updateMemberRole sole-owner guard', () => {
     const tx = {
       workspaceMember: {
         findFirst: vi.fn(async () =>
-          member ? { ...member, user: { email: 'a@kestrelmq.io', fullName: 'A' } } : null,
+          member ? { ...member, user: { email: 'a@kestrelmq.dev', fullName: 'A' } } : null,
         ),
         update: updateMock,
         delete: deleteMock,
@@ -161,7 +161,7 @@ describe('WorkspacesService.listMembers', () => {
       userId: randomUUID(),
       role: WorkspaceRole.VIEWER,
       createdAt: new Date('2026-12-01T00:00:00Z'),
-      user: { email: 'v@kestrelmq.io', fullName: 'V' },
+      user: { email: 'v@kestrelmq.dev', fullName: 'V' },
     };
     const findMany = vi.fn(async () => [row]);
     const config: Record<string, unknown> = { ENCRYPTION_MASTER_KEY: randomBytes(32).toString('hex') };
@@ -182,7 +182,7 @@ describe('WorkspacesService.listMembers', () => {
         id: row.id,
         workspaceId,
         userId: row.userId,
-        email: 'v@kestrelmq.io',
+        email: 'v@kestrelmq.dev',
         fullName: 'V',
         role: WorkspaceRole.VIEWER,
         createdAt: row.createdAt,

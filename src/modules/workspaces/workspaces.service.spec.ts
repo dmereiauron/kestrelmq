@@ -120,7 +120,7 @@ describe('WorkspacesService & WorkspacesController', () => {
     );
 
     const created = await controller.createWorkspace(
-      { userId: creatorId, email: 'owner@kestrelmq.io', sessionId: randomUUID() },
+      { userId: creatorId, email: 'owner@kestrelmq.dev', sessionId: randomUUID() },
       { name: 'Acme Notifications' },
     );
 
@@ -180,7 +180,7 @@ describe('WorkspacesService & WorkspacesController', () => {
     userFindUniqueMock.mockResolvedValueOnce(null);
     await expect(
       service.addMember(workspaceId, WorkspaceRole.OWNER, {
-        email: 'ghost@kestrelmq.io',
+        email: 'ghost@kestrelmq.dev',
         role: WorkspaceRole.VIEWER,
       }),
     ).rejects.toThrow(NotFoundException);
@@ -188,7 +188,7 @@ describe('WorkspacesService & WorkspacesController', () => {
     // Valid member addition via controller
     userFindUniqueMock.mockResolvedValueOnce({
       id: targetUserId,
-      email: 'teammate@kestrelmq.io',
+      email: 'teammate@kestrelmq.dev',
       fullName: 'Teammate',
     });
     memberCreateMock.mockResolvedValueOnce({
@@ -202,7 +202,7 @@ describe('WorkspacesService & WorkspacesController', () => {
     const added = await controller.addMember(
       workspaceId,
       { memberRole: WorkspaceRole.OWNER } as AuthenticatedRequest,
-      { email: 'Teammate@KestrelMQ.io', role: WorkspaceRole.ADMIN },
+      { email: 'Teammate@KestrelMQ.dev', role: WorkspaceRole.ADMIN },
     );
     expect(added.userId).toBe(targetUserId);
     expect(added.role).toBe(WorkspaceRole.ADMIN);
@@ -210,7 +210,7 @@ describe('WorkspacesService & WorkspacesController', () => {
     // Duplicate member -> 409
     userFindUniqueMock.mockResolvedValueOnce({
       id: targetUserId,
-      email: 'teammate@kestrelmq.io',
+      email: 'teammate@kestrelmq.dev',
       fullName: 'Teammate',
     });
     memberCreateMock.mockRejectedValueOnce(
@@ -361,7 +361,7 @@ describe('WorkspacesService & WorkspacesController', () => {
     expect(
       await validate(
         plainToInstance(AddWorkspaceMemberDto, {
-          email: 'member@kestrelmq.io',
+          email: 'member@kestrelmq.dev',
           role: WorkspaceRole.ADMIN,
         }),
       ),

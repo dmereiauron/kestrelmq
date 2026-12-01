@@ -50,7 +50,7 @@ const STATUS_DESCRIPTORS: Readonly<Record<number, StatusDescriptor>> = {
   [HttpStatus.SERVICE_UNAVAILABLE]: { slug: 'service-unavailable', title: 'Service Unavailable' },
 };
 
-const PROBLEM_TYPE_BASE_URI = 'https://errors.kestrelmq.io';
+const PROBLEM_TYPE_BASE_URI = 'https://errors.kestrelmq.dev';
 
 @Catch()
 export class HttpExceptionFilter implements ExceptionFilter {

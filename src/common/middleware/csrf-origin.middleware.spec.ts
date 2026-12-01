@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { EnvConfig } from '../../config/env.validation.js';
 import { CsrfOriginMiddleware } from './csrf-origin.middleware.js';
 
-function build(origins = 'https://app.kestrelmq.io, http://localhost:3001'): CsrfOriginMiddleware {
+function build(origins = 'https://app.kestrelmq.dev, http://localhost:3001'): CsrfOriginMiddleware {
   return new CsrfOriginMiddleware({
     get: () => origins,
   } as unknown as ConfigService<EnvConfig, true>);
@@ -43,23 +43,23 @@ describe('CsrfOriginMiddleware', () => {
     expect(run(mw, { cookies }).error).toBeInstanceOf(ForbiddenException);
     expect(run(mw, { cookies, headers: { origin: 'null' } }).error).toBeInstanceOf(ForbiddenException);
     expect(
-      run(mw, { cookies: { kmq_refresh: 'jwt' }, headers: { origin: 'http://app.kestrelmq.io' } }).error,
+      run(mw, { cookies: { kmq_refresh: 'jwt' }, headers: { origin: 'http://app.kestrelmq.dev' } }).error,
     ).toBeInstanceOf(ForbiddenException);
     // Untrusted Origin is not rescued by a trusted Referer
     expect(
       run(mw, {
         cookies,
-        headers: { origin: 'https://evil.example', referer: 'https://app.kestrelmq.io/x' },
+        headers: { origin: 'https://evil.example', referer: 'https://app.kestrelmq.dev/x' },
       }).error,
     ).toBeInstanceOf(ForbiddenException);
   });
 
   it('allows allowlisted Origin, or Referer origin when Origin is absent', () => {
     const mw = build();
-    expect(run(mw, { cookies, headers: { origin: 'https://app.kestrelmq.io' } }).passed).toBe(true);
+    expect(run(mw, { cookies, headers: { origin: 'https://app.kestrelmq.dev' } }).passed).toBe(true);
     expect(run(mw, { cookies, headers: { origin: 'http://localhost:3001' } }).passed).toBe(true);
     expect(
-      run(mw, { cookies, headers: { referer: 'https://app.kestrelmq.io/settings?x=1' } }).passed,
+      run(mw, { cookies, headers: { referer: 'https://app.kestrelmq.dev/settings?x=1' } }).passed,
     ).toBe(true);
     expect(run(mw, { cookies, headers: { referer: 'https://evil.example/' } }).passed).toBe(false);
   });

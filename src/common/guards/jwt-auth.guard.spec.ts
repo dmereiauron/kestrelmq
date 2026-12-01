@@ -52,7 +52,7 @@ describe('JwtAuthGuard', () => {
     const token = await jwtService.signAsync(
       {
         sub: userId,
-        email: 'engineer@kestrelmq.io',
+        email: 'engineer@kestrelmq.dev',
         sid: sessionId,
         jti: randomUUID(),
         type: 'access',
@@ -65,7 +65,7 @@ describe('JwtAuthGuard', () => {
 
     expect(request.user).toEqual({
       userId,
-      email: 'engineer@kestrelmq.io',
+      email: 'engineer@kestrelmq.dev',
       sessionId,
     });
   });
@@ -87,7 +87,7 @@ describe('JwtAuthGuard', () => {
     const wrongSecretToken = await jwtService.signAsync(
       {
         sub: randomUUID(),
-        email: 'engineer@kestrelmq.io',
+        email: 'engineer@kestrelmq.dev',
         sid: randomUUID(),
         jti: randomUUID(),
         type: 'access',
@@ -101,7 +101,7 @@ describe('JwtAuthGuard', () => {
     const refreshTypeToken = await jwtService.signAsync(
       {
         sub: randomUUID(),
-        email: 'engineer@kestrelmq.io',
+        email: 'engineer@kestrelmq.dev',
         sid: randomUUID(),
         jti: randomUUID(),
         type: 'refresh',
@@ -116,7 +116,7 @@ describe('JwtAuthGuard', () => {
   it('falls back to the kmq_access cookie, but Bearer header takes precedence and API keys never fall back', async () => {
     const mint = (sid: string): Promise<string> =>
       jwtService.signAsync(
-        { sub: randomUUID(), email: 'cookie@kestrelmq.io', sid, jti: randomUUID(), type: 'access' },
+        { sub: randomUUID(), email: 'cookie@kestrelmq.dev', sid, jti: randomUUID(), type: 'access' },
         { secret: accessSecret, expiresIn: 900 },
       );
     const cookieToken = await mint('cookie-sid');

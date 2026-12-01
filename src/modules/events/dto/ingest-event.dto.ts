@@ -36,7 +36,7 @@ export class IngestEventDto {
   @ApiPropertyOptional({
     type: 'object',
     additionalProperties: true,
-    example: { email: 'ada@kestrelmq.io', webhookUrl: 'https://hooks.example.com/orders' },
+    example: { email: 'ada@kestrelmq.dev', webhookUrl: 'https://hooks.example.com/orders' },
     description: 'Optional explicit recipient routing envelope',
   })
   @IsOptional()

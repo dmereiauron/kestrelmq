@@ -3,7 +3,7 @@ import { IsEmail, IsNotEmpty, IsString, MaxLength } from 'class-validator';
 
 export class LoginDto {
   @ApiProperty({
-    example: 'ada@kestrelmq.io',
+    example: 'ada@kestrelmq.dev',
     maxLength: 255,
     description: 'Registered user email address',
   })

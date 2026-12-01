@@ -12,7 +12,7 @@ export class AddWorkspaceMemberDto {
   userId?: string;
 
   @ApiPropertyOptional({
-    example: 'teammate@kestrelmq.io',
+    example: 'teammate@kestrelmq.dev',
     maxLength: 255,
     description: 'Target user email address (required if userId is omitted)',
   })

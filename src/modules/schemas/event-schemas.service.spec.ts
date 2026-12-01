@@ -52,9 +52,9 @@ describe('EventSchemasService, inferJsonSchema & extractDotPaths', () => {
         orderId: randomUUID(),
         occurredAt: '2026-11-26T18:30:00Z',
         billingDate: '2026-11-26',
-        receiptUrl: 'https://billing.kestrelmq.io/receipts/101',
+        receiptUrl: 'https://billing.kestrelmq.dev/receipts/101',
         customer: {
-          email: 'ada@kestrelmq.io',
+          email: 'ada@kestrelmq.dev',
           vip: true,
         },
         amount: 149.95,
@@ -271,7 +271,7 @@ describe('EventSchemasService, inferJsonSchema & extractDotPaths', () => {
     await expect(
       service.validateEventPayload(workspaceId, 'order.paid', {
         orderId: 'ord_1',
-        email: 'valid@kestrelmq.io',
+        email: 'valid@kestrelmq.dev',
         amount: 49.99,
       }),
     ).resolves.toEqual({

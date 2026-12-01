@@ -22,7 +22,7 @@ function buildContext(options: {
 }): { context: ExecutionContext; request: AuthenticatedRequest } {
   const request = {
     user: options.userId
-      ? { userId: options.userId, email: 'member@kestrelmq.io', sessionId: randomUUID() }
+      ? { userId: options.userId, email: 'member@kestrelmq.dev', sessionId: randomUUID() }
       : undefined,
     params: options.params ?? {},
     headers: options.headers ?? {},

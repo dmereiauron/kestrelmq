@@ -67,7 +67,7 @@ describe('HttpExceptionFilter (RFC 9457)', () => {
     expect(status).toBe(401);
     expect(contentType).toBe('application/problem+json');
     expect(body).toBeDefined();
-    expect(body?.type).toBe('https://errors.kestrelmq.io/unauthorized');
+    expect(body?.type).toBe('https://errors.kestrelmq.dev/unauthorized');
     expect(body?.title).toBe('Unauthorized');
     expect(body?.status).toBe(401);
     expect(body?.detail).toBe('Invalid or expired access token');
@@ -120,7 +120,7 @@ describe('HttpExceptionFilter (RFC 9457)', () => {
     );
 
     expect(status).toBe(429);
-    expect(body?.type).toBe('https://errors.kestrelmq.io/too-many-requests');
+    expect(body?.type).toBe('https://errors.kestrelmq.dev/too-many-requests');
     expect(body?.detail).toContain('10000');
     expect(headers['X-Quota-Limit']).toBe('10000');
     expect(headers['X-Quota-Remaining']).toBe('0');
@@ -142,7 +142,7 @@ describe('HttpExceptionFilter (RFC 9457)', () => {
 
     const { status, body } = getResult();
     expect(status).toBe(400);
-    expect(body?.type).toBe('https://errors.kestrelmq.io/bad-request');
+    expect(body?.type).toBe('https://errors.kestrelmq.dev/bad-request');
     expect(body?.title).toBe('Bad Request');
     expect(body?.detail).toBe(
       'email must be an email; password must be longer than or equal to 8 characters',
@@ -175,7 +175,7 @@ describe('HttpExceptionFilter (RFC 9457)', () => {
     const { status, contentType, body } = getResult();
     expect(status).toBe(500);
     expect(contentType).toBe('application/problem+json');
-    expect(body?.type).toBe('https://errors.kestrelmq.io/internal-server-error');
+    expect(body?.type).toBe('https://errors.kestrelmq.dev/internal-server-error');
     expect(body?.title).toBe('Internal Server Error');
     expect(body?.status).toBe(500);
     expect(body?.detail).toBe('An unexpected internal server error occurred');
