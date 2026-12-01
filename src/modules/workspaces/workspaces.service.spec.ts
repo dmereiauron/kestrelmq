@@ -21,6 +21,7 @@ import { CreateApiKeyDto } from './dto/create-api-key.dto.js';
 import { CreateWorkspaceDto } from './dto/create-workspace.dto.js';
 import { RotateSecretDto } from './dto/rotate-secret.dto.js';
 import { UpdateWorkspaceDto } from './dto/update-workspace.dto.js';
+import { ApiKeysService } from './api-keys.service.js';
 import { WorkspacesController } from './workspaces.controller.js';
 import { WorkspacesService } from './workspaces.service.js';
 
@@ -95,7 +96,10 @@ describe('WorkspacesService & WorkspacesController', () => {
     } as unknown as PrismaService;
 
     service = buildService('self-hosted');
-    controller = new WorkspacesController(service);
+    controller = new WorkspacesController(
+      service,
+      new ApiKeysService(prismaService, { del: redisDelMock } as unknown as RedisService),
+    );
   });
 
   it('creates a workspace with whsec_ signing secret, assigns creator as OWNER, and handles slug collisions', async () => {

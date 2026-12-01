@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   ForbiddenException,
   Get,
   HttpCode,
@@ -25,6 +26,8 @@ import { SWAGGER_BEARER_AUTH } from '../../common/swagger/api-workspace-header.d
 import { ProblemDetailsDto } from '../../common/swagger/problem-details.dto.js';
 import { WorkspaceRole } from '../../generated/prisma/enums.js';
 import { AddWorkspaceMemberDto } from './dto/add-workspace-member.dto.js';
+import { UpdateWorkspaceMemberDto } from './dto/update-workspace-member.dto.js';
+import { ApiKeysService } from './api-keys.service.js';
 import { CreateApiKeyDto } from './dto/create-api-key.dto.js';
 import { CreateWorkspaceDto } from './dto/create-workspace.dto.js';
 import { RotateSecretDto } from './dto/rotate-secret.dto.js';
@@ -48,8 +51,11 @@ import {
 export class WorkspacesController {
   readonly #workspacesService: WorkspacesService;
 
-  constructor(workspacesService: WorkspacesService) {
+  readonly #apiKeysService: ApiKeysService;
+
+  constructor(workspacesService: WorkspacesService, apiKeysService: ApiKeysService) {
     this.#workspacesService = workspacesService;
+    this.#apiKeysService = apiKeysService;
   }
 
   @Post()
@@ -128,6 +134,57 @@ export class WorkspacesController {
       throw new ForbiddenException('Missing verified workspace role');
     }
     return this.#workspacesService.addMember(workspaceId, req.memberRole, dto);
+  }
+
+  @Patch(':id/members/:memberId')
+  @UseGuards(RolesGuard)
+  @Roles(WorkspaceRole.OWNER, WorkspaceRole.ADMIN)
+  @ApiOperation({ summary: 'Change a member role (the sole OWNER cannot be demoted)' })
+  @ApiOkResponse({ description: 'Member role updated' })
+  @ApiResponse({
+    status: 403,
+    description: 'Forbidden (insufficient role, or SOLE_OWNER_DEMOTION_FORBIDDEN)',
+    type: ProblemDetailsDto,
+  })
+  @ApiResponse({ status: 404, description: 'Member not found', type: ProblemDetailsDto })
+  async updateMemberRole(
+    @Param('id', ParseUUIDPipe) workspaceId: string,
+    @Param('memberId', ParseUUIDPipe) memberId: string,
+    @Req() req: AuthenticatedRequest,
+    @Body() dto: UpdateWorkspaceMemberDto,
+  ): Promise<WorkspaceMemberResponse> {
+    if (!req.memberRole) {
+      throw new ForbiddenException('Missing verified workspace role');
+    }
+    return this.#workspacesService.updateMemberRole(workspaceId, memberId, req.memberRole, dto);
+  }
+
+  @Post(':id/api-keys/:keyId/revoke')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @UseGuards(RolesGuard)
+  @Roles(WorkspaceRole.OWNER, WorkspaceRole.ADMIN)
+  @ApiOperation({ summary: 'Revoke an API key (takes effect immediately; cache purged)' })
+  @ApiResponse({ status: 204, description: 'API key revoked' })
+  @ApiResponse({ status: 404, description: 'API key not found', type: ProblemDetailsDto })
+  async revokeApiKey(
+    @Param('id', ParseUUIDPipe) workspaceId: string,
+    @Param('keyId', ParseUUIDPipe) keyId: string,
+  ): Promise<void> {
+    await this.#apiKeysService.revoke(workspaceId, keyId);
+  }
+
+  @Delete(':id/api-keys/:keyId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @UseGuards(RolesGuard)
+  @Roles(WorkspaceRole.OWNER, WorkspaceRole.ADMIN)
+  @ApiOperation({ summary: 'Delete an API key (takes effect immediately; cache purged)' })
+  @ApiResponse({ status: 204, description: 'API key deleted' })
+  @ApiResponse({ status: 404, description: 'API key not found', type: ProblemDetailsDto })
+  async deleteApiKey(
+    @Param('id', ParseUUIDPipe) workspaceId: string,
+    @Param('keyId', ParseUUIDPipe) keyId: string,
+  ): Promise<void> {
+    await this.#apiKeysService.delete(workspaceId, keyId);
   }
 
   @Post(':id/api-keys')
