@@ -13,6 +13,7 @@ import type { EnvConfig } from '../../config/env.validation.js';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
 import type { AuthenticatedRequest } from '../../common/interfaces/authenticated-request.interface.js';
 import { AuthCookieService } from './auth-cookie.service.js';
+import { TurnstileService } from '../../common/security/turnstile.service.js';
 import { AuthController } from './auth.controller.js';
 import { AuthService, ROTATE_REFRESH_TOKEN_LUA } from './auth.service.js';
 import { LoginDto } from './dto/login.dto.js';
@@ -179,7 +180,11 @@ describe('AuthService & AuthController', () => {
 
     authService = new AuthService(prismaService, redisService, jwtService, configService);
     guard = new JwtAuthGuard(jwtService, configService);
-    authController = new AuthController(authService, new AuthCookieService(configService));
+    authController = new AuthController(
+      authService,
+      new AuthCookieService(configService),
+      new TurnstileService({ get: () => undefined } as unknown as ConfigService<EnvConfig, true>),
+    );
   });
 
   it('registers a user with Argon2id password hash, normalizes email, and rejects duplicates with 409', async () => {
@@ -192,6 +197,7 @@ describe('AuthService & AuthController', () => {
         fullName: '  Ada Lovelace ',
       },
       res,
+      fakeReq(),
     );
 
     expect(set).toEqual([
@@ -239,6 +245,7 @@ describe('AuthService & AuthController', () => {
           fullName: 'Duplicate User',
         },
         fakeRes().res,
+        fakeReq(),
       ),
     ).rejects.toThrow(ConflictException);
   });
@@ -255,6 +262,7 @@ describe('AuthService & AuthController', () => {
     const loginRes = await authController.login(
       { email: 'OPS@kestrelmq.dev', password: rawPassword },
       login.res,
+      fakeReq(),
     );
     expect(loginRes.user.email).toBe('ops@kestrelmq.dev');
     expect(login.set.map((c) => c.name)).toEqual(['kmq_access', 'kmq_refresh']);

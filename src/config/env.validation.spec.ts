@@ -223,3 +223,11 @@ describe('validateEnv', () => {
     ).toBe('KestrelMQ <a@b.co>');
   });
 });
+
+describe('validateEnv Turnstile', () => {
+  it('treats TURNSTILE_SECRET_KEY as optional and normalizes blank values to undefined', () => {
+    expect(validateEnv(buildValidEnv()).TURNSTILE_SECRET_KEY).toBeUndefined();
+    expect(validateEnv(buildValidEnv({ TURNSTILE_SECRET_KEY: '  ' })).TURNSTILE_SECRET_KEY).toBeUndefined();
+    expect(validateEnv(buildValidEnv({ TURNSTILE_SECRET_KEY: ' ts-key ' })).TURNSTILE_SECRET_KEY).toBe('ts-key');
+  });
+});

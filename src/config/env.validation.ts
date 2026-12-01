@@ -66,6 +66,12 @@ export const envSchema = z
     CIRCUIT_BREAKER_THRESHOLD: z.coerce.number().int().min(0).default(25),
     /** Default grace window (hours) during which a rotated-out webhook signing secret still signs requests. */
     SECRET_ROTATION_GRACE_HOURS: z.coerce.number().int().min(0).max(720).default(24),
+    /** Cloudflare Turnstile secret; when unset, CAPTCHA verification on auth endpoints is skipped. */
+    TURNSTILE_SECRET_KEY: z
+      .string()
+      .trim()
+      .optional()
+      .transform((val) => (val && val.length > 0 ? val : undefined)),
     RESEND_API_KEY: z
       .string()
       .trim()

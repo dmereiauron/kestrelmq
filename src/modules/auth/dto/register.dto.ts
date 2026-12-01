@@ -1,5 +1,5 @@
-import { ApiProperty } from '@nestjs/swagger';
-import { IsEmail, IsNotEmpty, IsString, MaxLength, MinLength } from 'class-validator';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { IsEmail, IsOptional, IsNotEmpty, IsString, MaxLength, MinLength } from 'class-validator';
 
 export class RegisterDto {
   @ApiProperty({
@@ -31,4 +31,13 @@ export class RegisterDto {
   @IsNotEmpty()
   @MaxLength(255)
   fullName!: string;
+
+  @ApiPropertyOptional({
+    maxLength: 2048,
+    description: 'Cloudflare Turnstile response token (required when CAPTCHA is enabled server-side)',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(2048)
+  turnstileToken?: string;
 }

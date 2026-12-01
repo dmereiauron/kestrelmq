@@ -29,6 +29,7 @@ import { Public } from '../../common/decorators/public.decorator.js';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
 import type { AuthenticatedUser } from '../../common/interfaces/authenticated-request.interface.js';
 import { SWAGGER_BEARER_AUTH } from '../../common/swagger/api-workspace-header.decorator.js';
+import { TurnstileService } from '../../common/security/turnstile.service.js';
 import { ProblemDetailsDto } from '../../common/swagger/problem-details.dto.js';
 import { AuthCookieService } from './auth-cookie.service.js';
 import { AuthService } from './auth.service.js';
@@ -44,21 +45,25 @@ const BEARER_PATTERN = /^Bearer\s+(\S+)$/i;
 export class AuthController {
   readonly #authService: AuthService;
   readonly #cookies: AuthCookieService;
+  readonly #turnstile: TurnstileService;
 
-  constructor(authService: AuthService, cookies: AuthCookieService) {
+  constructor(authService: AuthService, cookies: AuthCookieService, turnstile: TurnstileService) {
     this.#authService = authService;
     this.#cookies = cookies;
+    this.#turnstile = turnstile;
   }
 
   @Post('register')
   @ApiOperation({ summary: 'Register a new user account and issue initial JWT pair' })
   @ApiResponse({ status: 201, description: 'User registered and token pair issued' })
-  @ApiResponse({ status: 400, description: 'Validation error', type: ProblemDetailsDto })
+  @ApiResponse({ status: 400, description: 'Validation error or CAPTCHA verification failed', type: ProblemDetailsDto })
   @ApiResponse({ status: 409, description: 'Email already registered', type: ProblemDetailsDto })
   async register(
     @Body() dto: RegisterDto,
     @Res({ passthrough: true }) res: Response,
+    @Req() req: Request,
   ): Promise<AuthTokenResponse> {
+    await this.#turnstile.verify(dto.turnstileToken, clientIp(req));
     const session = await this.#authService.register(dto);
     this.#cookies.setSession(res, session);
     return session;
@@ -72,7 +77,9 @@ export class AuthController {
   async login(
     @Body() dto: LoginDto,
     @Res({ passthrough: true }) res: Response,
+    @Req() req: Request,
   ): Promise<AuthTokenResponse> {
+    await this.#turnstile.verify(dto.turnstileToken, clientIp(req));
     const session = await this.#authService.login(dto);
     this.#cookies.setSession(res, session);
     return session;
@@ -143,6 +150,11 @@ export class AuthController {
   async me(@CurrentUser() user: AuthenticatedUser): Promise<MeProfile> {
     return this.#authService.getMe(user.userId);
   }
+}
+
+function clientIp(req: Request): string | undefined {
+  const cf = req.headers['cf-connecting-ip'];
+  return (typeof cf === 'string' && cf.length > 0 ? cf : undefined) ?? req.ip;
 }
 
 function bearerToken(req: Request): string | undefined {
