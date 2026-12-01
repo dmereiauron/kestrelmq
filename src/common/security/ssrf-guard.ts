@@ -64,6 +64,36 @@ export interface SsrfValidationOptions {
   readonly allowPrivateTargets?: boolean;
   /** Injectable resolver (defaults to `dns.promises.lookup`). */
   readonly lookup?: SsrfLookupFn;
+  /**
+   * Origin of this API (`PUBLIC_API_URL`). When set, ONLY `<origin>/v1/sandbox/sink/<workspaceId>` skips the
+   * address block-list (the built-in echo sink); every other path on that origin stays fully guarded.
+   */
+  readonly sandboxSinkOrigin?: string;
+}
+
+/** Only an empty query or the sink's own `?simulate=<mode>` override is allowed on the exempt URL. */
+const SANDBOX_SINK_QUERY = /^(\?simulate=(200|500|429|timeout))?$/;
+
+const SANDBOX_SINK_PATH =
+  /^\/v1\/sandbox\/sink\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** `true` only for the exact internal sandbox sink URL on the configured public API origin. */
+export function isSandboxSinkUrl(url: URL, sandboxSinkOrigin: string | undefined): boolean {
+  if (sandboxSinkOrigin === undefined) {
+    return false;
+  }
+  let allowed: URL;
+  try {
+    allowed = new URL(sandboxSinkOrigin);
+  } catch {
+    return false;
+  }
+  return (
+    url.origin === allowed.origin &&
+    SANDBOX_SINK_QUERY.test(url.search) &&
+    url.hash === '' &&
+    SANDBOX_SINK_PATH.test(url.pathname)
+  );
 }
 
 interface Ipv4Range {
@@ -283,7 +313,8 @@ export async function resolveAndValidateTarget(
 ): Promise<ValidatedTarget> {
   const url = parseSafeUrlShape(candidate);
   const hostname = stripIpv6Brackets(url.hostname);
-  const allowPrivate = options.allowPrivateTargets === true;
+  const allowPrivate =
+    options.allowPrivateTargets === true || isSandboxSinkUrl(url, options.sandboxSinkOrigin);
 
   let resolved: ResolvedAddress[];
   if (isIP(hostname) !== 0) {
@@ -360,10 +391,14 @@ export function createPinnedLookup(addresses: readonly ResolvedAddress[]): Looku
 export class SsrfGuard {
   readonly #logger = new Logger(SsrfGuard.name);
   readonly #allowPrivateTargets: boolean;
+  readonly #sandboxSinkOrigin: string | undefined;
 
   constructor(configService: ConfigService<EnvConfig, true>) {
     this.#allowPrivateTargets =
       configService.get('ALLOW_PRIVATE_WEBHOOK_TARGETS', { infer: true }) === true;
+    const publicApiUrl: unknown = configService.get('PUBLIC_API_URL', { infer: true });
+    this.#sandboxSinkOrigin =
+      typeof publicApiUrl === 'string' && publicApiUrl.length > 0 ? publicApiUrl : undefined;
     if (this.#allowPrivateTargets) {
       this.#logger.warn(
         'ALLOW_PRIVATE_WEBHOOK_TARGETS is enabled: SSRF address block-list is bypassed (dev/test only).',
@@ -376,6 +411,9 @@ export class SsrfGuard {
   }
 
   resolveAndValidate(candidate: string): Promise<ValidatedTarget> {
-    return resolveAndValidateTarget(candidate, { allowPrivateTargets: this.#allowPrivateTargets });
+    return resolveAndValidateTarget(candidate, {
+      allowPrivateTargets: this.#allowPrivateTargets,
+      ...(this.#sandboxSinkOrigin !== undefined ? { sandboxSinkOrigin: this.#sandboxSinkOrigin } : {}),
+    });
   }
 }

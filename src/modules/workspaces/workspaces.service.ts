@@ -18,12 +18,13 @@ import { RateLimitGuard } from '../../common/guards/rate-limit.guard.js';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import { RedisService } from '../../common/redis/redis.service.js';
 import type { BillingMode, EnvConfig } from '../../config/env.validation.js';
-import { type WorkspacePlan, WorkspaceRole } from '../../generated/prisma/enums.js';
+import { WorkspacePlan, WorkspaceRole } from '../../generated/prisma/enums.js';
 import {
   DeliveryQuotaService,
   type QuotaState,
   type WorkspaceQuotaUsage,
 } from '../billing/delivery-quota.service.js';
+import { FreeWorkspaceLimitReachedException } from './free-workspace-limit.exception.js';
 import type { AddWorkspaceMemberDto } from './dto/add-workspace-member.dto.js';
 import type { CreateApiKeyDto } from './dto/create-api-key.dto.js';
 import type { CreateWorkspaceDto } from './dto/create-workspace.dto.js';
@@ -131,6 +132,7 @@ function isUniqueConstraintViolation(error: unknown): boolean {
 export class WorkspacesService {
   static readonly API_KEY_PREFIX = 'kmq_live_' as const;
   static readonly WEBHOOK_SECRET_PREFIX = 'whsec_' as const;
+  static readonly CREATE_LOCK_KEY_PREFIX = 'workspaces:create-lock:' as const;
 
   readonly #prismaService: PrismaService;
   readonly #cryptoService: CryptoService;
@@ -222,6 +224,39 @@ export class WorkspacesService {
   }
 
   async createWorkspace(
+    creatorUserId: string,
+    dto: CreateWorkspaceDto,
+  ): Promise<CreatedWorkspaceResponse> {
+    if (this.#billingMode !== 'cloud') {
+      return this.#createWorkspaceRecord(creatorUserId, dto);
+    }
+
+    // Serialise per user so two concurrent requests cannot both pass the free-workspace check.
+    const lockKey = `${WorkspacesService.CREATE_LOCK_KEY_PREFIX}${creatorUserId}`;
+    const lockToken = randomBytes(8).toString('hex');
+    const acquired = await this.#redisService.setNxEx(lockKey, 15, lockToken);
+    if (!acquired) {
+      throw new ConflictException('A workspace creation is already in progress for this user');
+    }
+    try {
+      await this.#assertFreeWorkspaceLimit(creatorUserId);
+      return await this.#createWorkspaceRecord(creatorUserId, dto);
+    } finally {
+      await this.#redisService.compareAndDel(lockKey, lockToken);
+    }
+  }
+
+  async #assertFreeWorkspaceLimit(userId: string): Promise<void> {
+    const owned = await this.#prismaService.workspaceMember.findMany({
+      where: { userId, role: WorkspaceRole.OWNER },
+      select: { workspace: { select: { plan: true } } },
+    });
+    if (owned.length > 0 && !owned.some((m) => m.workspace.plan === WorkspacePlan.PRO)) {
+      throw new FreeWorkspaceLimitReachedException();
+    }
+  }
+
+  async #createWorkspaceRecord(
     creatorUserId: string,
     dto: CreateWorkspaceDto,
   ): Promise<CreatedWorkspaceResponse> {

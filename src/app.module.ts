@@ -26,6 +26,7 @@ import { InboundModule } from './modules/inbound/inbound.module.js';
 import { IntegrationsModule } from './modules/integrations/integrations.module.js';
 import { KestrelMcpModule } from './modules/mcp/kestrel-mcp.module.js';
 import { ProvidersModule } from './modules/providers/providers.module.js';
+import { SandboxModule } from './modules/sandbox/sandbox.module.js';
 import { RulesModule } from './modules/rules/rules.module.js';
 import { EventSchemasModule } from './modules/schemas/event-schemas.module.js';
 import { TemplatesModule } from './modules/templates/templates.module.js';
@@ -56,6 +57,7 @@ import { WorkspacesModule } from './modules/workspaces/workspaces.module.js';
     DeliveriesModule,
     AnalyticsModule,
     InboundModule,
+    SandboxModule,
     KestrelMcpModule,
   ],
   providers: [

@@ -7,6 +7,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { FreeWorkspaceLimitReachedException } from '../../modules/workspaces/free-workspace-limit.exception.js';
 import { QuotaExceededException } from '../billing/quota-exceeded.exception.js';
 import { createMcpCallFixture } from '../../modules/mcp/testing/mcp-context.fixture.js';
 import { HttpExceptionFilter, type ProblemDetails } from './http-exception.filter.js';
@@ -72,6 +73,18 @@ describe('HttpExceptionFilter (RFC 9457)', () => {
     expect(body?.detail).toBe('Invalid or expired access token');
     expect(body?.instance).toBe('/v1/workspaces');
     expect(Number.isNaN(Date.parse(body?.timestamp ?? ''))).toBe(false);
+  });
+
+  it('exposes an exception `code` as an RFC 9457 extension member', () => {
+    const filter = new HttpExceptionFilter();
+    const { host, getResult } = createMockHost('/v1/workspaces');
+
+    filter.catch(new FreeWorkspaceLimitReachedException(), host);
+
+    const { status, body } = getResult();
+    expect(status).toBe(403);
+    expect(body?.code).toBe('FREE_WORKSPACE_LIMIT_REACHED');
+    expect(body?.title).toBe('Forbidden');
   });
 
   it('maps QuotaExceededException to 429 problem details with X-Quota-* and Retry-After headers', () => {
