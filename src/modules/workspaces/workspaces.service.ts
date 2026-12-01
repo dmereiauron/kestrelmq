@@ -18,6 +18,7 @@ import { RateLimitGuard } from '../../common/guards/rate-limit.guard.js';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import { RedisService } from '../../common/redis/redis.service.js';
 import type { BillingMode, EnvConfig } from '../../config/env.validation.js';
+import type { Prisma } from '../../generated/prisma/client.js';
 import { WorkspacePlan, WorkspaceRole } from '../../generated/prisma/enums.js';
 import {
   DeliveryQuotaService,
@@ -372,14 +373,7 @@ export class WorkspacesService {
       }
 
       if (member.role === WorkspaceRole.OWNER && dto.role !== WorkspaceRole.OWNER) {
-        // Row-lock every OWNER membership so concurrent demotions serialize and the count is race-free.
-        const owners = await tx.$queryRaw<Array<{ id: string }>>`
-          SELECT id FROM workspace_members
-          WHERE workspace_id = ${workspaceId}::uuid AND role::text = 'OWNER'
-          FOR UPDATE`;
-        if (owners.length <= 1) {
-          throw new SoleOwnerDemotionForbiddenException();
-        }
+        await this.#assertNotSoleOwner(tx, workspaceId);
       }
 
       const updated = await tx.workspaceMember.update({
@@ -397,6 +391,40 @@ export class WorkspacesService {
         createdAt: updated.createdAt,
       };
     });
+  }
+
+  async removeMember(
+    workspaceId: string,
+    memberId: string,
+    callerRole: WorkspaceRole,
+  ): Promise<void> {
+    await this.#prismaService.$transaction(async (tx) => {
+      const member = await tx.workspaceMember.findFirst({ where: { id: memberId, workspaceId } });
+      if (!member) {
+        throw new NotFoundException('Workspace member not found');
+      }
+      if (callerRole !== WorkspaceRole.OWNER && member.role === WorkspaceRole.OWNER) {
+        throw new ForbiddenException('Only workspace owners can remove an OWNER');
+      }
+      if (member.role === WorkspaceRole.OWNER) {
+        await this.#assertNotSoleOwner(tx, workspaceId);
+      }
+      await tx.workspaceMember.delete({ where: { id: member.id } });
+    });
+  }
+
+  /** Row-locks every OWNER membership so concurrent demotions/removals serialize and the count is race-free. */
+  async #assertNotSoleOwner(
+    tx: Pick<Prisma.TransactionClient, '$queryRaw'>,
+    workspaceId: string,
+  ): Promise<void> {
+    const owners = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT id FROM workspace_members
+      WHERE workspace_id = ${workspaceId}::uuid AND role::text = 'OWNER'
+      FOR UPDATE`;
+    if (owners.length <= 1) {
+      throw new SoleOwnerDemotionForbiddenException();
+    }
   }
 
   async createApiKey(

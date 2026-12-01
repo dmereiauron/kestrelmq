@@ -1217,4 +1217,99 @@ describe('KestrelMQ End-to-End Integration Suite (Testcontainers)', () => {
     });
     expect(stillActive.isActive).toBe(true);
   });
+
+  it('Flow 8: API key lifecycle create -> use (warm cache) -> revoke -> immediate 401 on /v1/events and /mcp; delete purges too; sole OWNER demotion/removal -> 403', async () => {
+    const { RedisService } = await import('../src/common/redis/redis.service.js');
+    const { apiKeyCacheKey } = await import('../src/common/guards/api-key.guard.js');
+    const redis = env.app.get(RedisService);
+
+    const workspaceRes = await httpJson<CreatedWorkspaceResponse>(env.apiBaseUrl, '/v1/workspaces', {
+      method: 'POST',
+      token: accessToken,
+      json: { name: 'Key Lifecycle Workspace', slug: `key-life-${randomBytes(3).toString('hex')}` },
+    });
+    expect(workspaceRes.status).toBe(201);
+    const wsId = workspaceRes.body.id;
+
+    const createKey = async (name: string): Promise<CreatedApiKeyResponse> => {
+      const res = await httpJson<CreatedApiKeyResponse>(env.apiBaseUrl, `/v1/workspaces/${wsId}/api-keys`, {
+        method: 'POST',
+        token: accessToken,
+        json: { name },
+      });
+      expect(res.status).toBe(201);
+      return res.body;
+    };
+    const postEvent = async (key: string): Promise<number> =>
+      (
+        await httpJson<unknown>(env.apiBaseUrl, '/v1/events', {
+          method: 'POST',
+          token: key,
+          json: { event: 'key.lifecycle', payload: { n: randomUUID() } },
+        })
+      ).status;
+    const postMcp = async (key: string): Promise<number> =>
+      (await postRawMcp(env.apiBaseUrl, '/mcp', { Authorization: `Bearer ${key}` })).status;
+    const cacheKeyOf = (key: string, hash: string): string => {
+      expect(key.startsWith('kmq_live_')).toBe(true);
+      return apiKeyCacheKey(hash);
+    };
+
+    // revoke path
+    const revocable = await createKey('Revocable');
+    const revocableHash = (await env.prisma.apiKey.findUniqueOrThrow({ where: { id: revocable.id } })).keyHash;
+    const revocableCache = cacheKeyOf(revocable.apiKey, revocableHash);
+
+    expect(await postEvent(revocable.apiKey)).toBe(202);
+    expect(await postMcp(revocable.apiKey)).toBe(200);
+    expect(await redis.get(revocableCache)).not.toBeNull();
+
+    const revoked = await httpJson<undefined>(
+      env.apiBaseUrl,
+      `/v1/workspaces/${wsId}/api-keys/${revocable.id}/revoke`,
+      { method: 'POST', token: accessToken },
+    );
+    expect(revoked.status).toBe(204);
+    expect(await redis.get(revocableCache)).toBeNull();
+    expect(await postEvent(revocable.apiKey)).toBe(401);
+    expect(await postMcp(revocable.apiKey)).toBe(401);
+    expect((await postRawMcp(env.apiBaseUrl, '/mcp', { 'X-API-Key': revocable.apiKey })).status).toBe(401);
+
+    // delete path
+    const deletable = await createKey('Deletable');
+    const deletableHash = (await env.prisma.apiKey.findUniqueOrThrow({ where: { id: deletable.id } })).keyHash;
+    expect(await postEvent(deletable.apiKey)).toBe(202);
+    expect(await postMcp(deletable.apiKey)).toBe(200);
+    const deleted = await httpJson<undefined>(env.apiBaseUrl, `/v1/workspaces/${wsId}/api-keys/${deletable.id}`, {
+      method: 'DELETE',
+      token: accessToken,
+    });
+    expect(deleted.status).toBe(204);
+    expect(await redis.get(apiKeyCacheKey(deletableHash))).toBeNull();
+    expect(await postEvent(deletable.apiKey)).toBe(401);
+    expect(await postMcp(deletable.apiKey)).toBe(401);
+
+    // sole OWNER guard
+    const ownerMember = await env.prisma.workspaceMember.findFirstOrThrow({
+      where: { workspaceId: wsId, role: 'OWNER' },
+    });
+    const demote = await httpJson<{ readonly code?: string }>(
+      env.apiBaseUrl,
+      `/v1/workspaces/${wsId}/members/${ownerMember.id}`,
+      { method: 'PATCH', token: accessToken, json: { role: 'ADMIN' } },
+    );
+    expect(demote.status).toBe(403);
+    expect(demote.body.code).toBe('SOLE_OWNER_DEMOTION_FORBIDDEN');
+
+    const remove = await httpJson<{ readonly code?: string }>(
+      env.apiBaseUrl,
+      `/v1/workspaces/${wsId}/members/${ownerMember.id}`,
+      { method: 'DELETE', token: accessToken },
+    );
+    expect(remove.status).toBe(403);
+    expect(remove.body.code).toBe('SOLE_OWNER_DEMOTION_FORBIDDEN');
+
+    const stillOwner = await env.prisma.workspaceMember.findUniqueOrThrow({ where: { id: ownerMember.id } });
+    expect(stillOwner.role).toBe('OWNER');
+  });
 });

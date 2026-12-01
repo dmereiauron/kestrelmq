@@ -16,18 +16,21 @@ describe('WorkspacesService.updateMemberRole sole-owner guard', () => {
   let ownerIds: string[];
   let member: { id: string; workspaceId: string; userId: string; role: WorkspaceRole; createdAt: Date } | null;
   let updateMock: ReturnType<typeof vi.fn>;
+  let deleteMock: ReturnType<typeof vi.fn>;
   let service: WorkspacesService;
 
   beforeEach(() => {
     ownerIds = [];
     member = null;
     updateMock = vi.fn(async ({ data }: { data: { role: WorkspaceRole } }) => ({ ...member!, role: data.role }));
+    deleteMock = vi.fn(async () => member);
     const tx = {
       workspaceMember: {
         findFirst: vi.fn(async () =>
           member ? { ...member, user: { email: 'a@kestrelmq.io', fullName: 'A' } } : null,
         ),
         update: updateMock,
+        delete: deleteMock,
       },
       $queryRaw: vi.fn(async () => ownerIds.map((id) => ({ id }))),
     };
@@ -110,5 +113,41 @@ describe('WorkspacesService.updateMemberRole sole-owner guard', () => {
     await expect(
       service.updateMemberRole(workspaceId, randomUUID(), WorkspaceRole.OWNER, { role: WorkspaceRole.ADMIN }),
     ).rejects.toThrow(NotFoundException);
+  });
+
+  describe('removeMember', () => {
+    it('rejects removing the sole OWNER with 403 SOLE_OWNER_DEMOTION_FORBIDDEN', async () => {
+      const id = seedMember(WorkspaceRole.OWNER, 1);
+      const error: unknown = await service
+        .removeMember(workspaceId, id, WorkspaceRole.OWNER)
+        .catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ForbiddenException);
+      expect((error as ForbiddenException).getResponse()).toMatchObject({
+        code: SOLE_OWNER_DEMOTION_FORBIDDEN,
+      });
+      expect(deleteMock).not.toHaveBeenCalled();
+    });
+
+    it('allows removing one of two OWNERs and any non-owner member', async () => {
+      const ownerId = seedMember(WorkspaceRole.OWNER, 2);
+      await expect(service.removeMember(workspaceId, ownerId, WorkspaceRole.OWNER)).resolves.toBeUndefined();
+      const viewerId = seedMember(WorkspaceRole.VIEWER, 1);
+      await expect(service.removeMember(workspaceId, viewerId, WorkspaceRole.ADMIN)).resolves.toBeUndefined();
+      expect(deleteMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('forbids ADMIN callers from removing an OWNER', async () => {
+      const ownerId = seedMember(WorkspaceRole.OWNER, 2);
+      await expect(service.removeMember(workspaceId, ownerId, WorkspaceRole.ADMIN)).rejects.toThrow(
+        ForbiddenException,
+      );
+      expect(deleteMock).not.toHaveBeenCalled();
+    });
+
+    it('returns 404 for an unknown member', async () => {
+      await expect(service.removeMember(workspaceId, randomUUID(), WorkspaceRole.OWNER)).rejects.toThrow(
+        NotFoundException,
+      );
+    });
   });
 });

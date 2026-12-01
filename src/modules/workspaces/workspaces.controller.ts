@@ -159,6 +159,29 @@ export class WorkspacesController {
     return this.#workspacesService.updateMemberRole(workspaceId, memberId, req.memberRole, dto);
   }
 
+  @Delete(':id/members/:memberId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @UseGuards(RolesGuard)
+  @Roles(WorkspaceRole.OWNER, WorkspaceRole.ADMIN)
+  @ApiOperation({ summary: 'Remove a member (the sole OWNER cannot be removed)' })
+  @ApiResponse({ status: 204, description: 'Member removed' })
+  @ApiResponse({
+    status: 403,
+    description: 'Forbidden (insufficient role, or SOLE_OWNER_DEMOTION_FORBIDDEN)',
+    type: ProblemDetailsDto,
+  })
+  @ApiResponse({ status: 404, description: 'Member not found', type: ProblemDetailsDto })
+  async removeMember(
+    @Param('id', ParseUUIDPipe) workspaceId: string,
+    @Param('memberId', ParseUUIDPipe) memberId: string,
+    @Req() req: AuthenticatedRequest,
+  ): Promise<void> {
+    if (!req.memberRole) {
+      throw new ForbiddenException('Missing verified workspace role');
+    }
+    await this.#workspacesService.removeMember(workspaceId, memberId, req.memberRole);
+  }
+
   @Post(':id/api-keys/:keyId/revoke')
   @HttpCode(HttpStatus.NO_CONTENT)
   @UseGuards(RolesGuard)
