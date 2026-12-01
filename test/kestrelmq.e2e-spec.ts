@@ -1311,5 +1311,23 @@ describe('KestrelMQ End-to-End Integration Suite (Testcontainers)', () => {
 
     const stillOwner = await env.prisma.workspaceMember.findUniqueOrThrow({ where: { id: ownerMember.id } });
     expect(stillOwner.role).toBe('OWNER');
+
+    // DB-level guard: direct SQL (bypassing the API) is rejected too
+    await expect(
+      env.prisma.$executeRaw`UPDATE workspace_members SET role = 'ADMIN' WHERE id = ${ownerMember.id}::uuid`,
+    ).rejects.toThrow(/SOLE_OWNER_DEMOTION_FORBIDDEN/);
+    await expect(
+      env.prisma.$executeRaw`DELETE FROM workspace_members WHERE id = ${ownerMember.id}::uuid`,
+    ).rejects.toThrow(/SOLE_OWNER_DEMOTION_FORBIDDEN/);
+    expect((await env.prisma.workspaceMember.findUniqueOrThrow({ where: { id: ownerMember.id } })).role).toBe('OWNER');
+
+    // with a second OWNER present, demotion is allowed
+    const extra = await env.prisma.user.create({
+      data: { email: `second-owner-${Date.now()}@example.com`, passwordHash: 'x', fullName: 'Second Owner' },
+    });
+    await env.prisma.workspaceMember.create({
+      data: { workspaceId: wsId, userId: extra.id, role: 'OWNER' },
+    });
+    await env.prisma.$executeRaw`UPDATE workspace_members SET role = 'ADMIN' WHERE id = ${ownerMember.id}::uuid`;
   });
 });
