@@ -27,6 +27,7 @@ import { WorkspaceRole } from '../../generated/prisma/enums.js';
 import { AddWorkspaceMemberDto } from './dto/add-workspace-member.dto.js';
 import { CreateApiKeyDto } from './dto/create-api-key.dto.js';
 import { CreateWorkspaceDto } from './dto/create-workspace.dto.js';
+import { RotateSecretDto } from './dto/rotate-secret.dto.js';
 import { UpdateWorkspaceDto } from './dto/update-workspace.dto.js';
 import {
   type CreatedApiKeyResponse,
@@ -149,13 +150,17 @@ export class WorkspacesController {
   @HttpCode(HttpStatus.OK)
   @UseGuards(RolesGuard)
   @Roles(WorkspaceRole.OWNER, WorkspaceRole.ADMIN)
-  @ApiOperation({ summary: 'Rotate workspace outbound webhook signing secret (whsec_...)' })
+  @ApiOperation({
+    summary:
+      'Rotate workspace outbound webhook signing secret (whsec_...) with an optional dual-signature grace window',
+  })
   @ApiOkResponse({ description: 'New outbound webhook signing secret generated' })
   @ApiResponse({ status: 403, description: 'Forbidden', type: ProblemDetailsDto })
   @ApiResponse({ status: 404, description: 'Workspace not found', type: ProblemDetailsDto })
   async rotateSecret(
     @Param('id', ParseUUIDPipe) workspaceId: string,
+    @Body() dto: RotateSecretDto,
   ): Promise<RotatedWebhookSecretResponse> {
-    return this.#workspacesService.rotateWebhookSecret(workspaceId);
+    return this.#workspacesService.rotateWebhookSecret(workspaceId, dto);
   }
 }

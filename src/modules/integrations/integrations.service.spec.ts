@@ -25,6 +25,7 @@ import {
 import { ProviderFactory } from '../providers/provider.factory.js';
 import { CreateIntegrationDto } from './dto/create-integration.dto.js';
 import { TestIntegrationDto } from './dto/test-integration.dto.js';
+import type { CircuitBreakerService } from './circuit-breaker.service.js';
 import { IntegrationsController } from './integrations.controller.js';
 import { IntegrationsService } from './integrations.service.js';
 
@@ -40,6 +41,7 @@ describe('IntegrationsService & IntegrationsController', () => {
   let integrationDeleteManyMock: ReturnType<typeof vi.fn>;
   let integrationUpdateMock: ReturnType<typeof vi.fn>;
   let ssrfResolveMock: ReturnType<typeof vi.fn>;
+  let circuitBreakerResetMock: ReturnType<typeof vi.fn>;
   let service: IntegrationsService;
   let controller: IntegrationsController;
 
@@ -82,7 +84,10 @@ describe('IntegrationsService & IntegrationsController', () => {
       },
     } as unknown as PrismaService;
 
-    service = new IntegrationsService(prismaService, cryptoService, providerFactory, ssrfGuard);
+    circuitBreakerResetMock = vi.fn().mockResolvedValue(undefined);
+    service = new IntegrationsService(prismaService, cryptoService, providerFactory, ssrfGuard, {
+      reset: circuitBreakerResetMock,
+    } as unknown as CircuitBreakerService);
     controller = new IntegrationsController(service);
   });
 
@@ -382,6 +387,27 @@ describe('IntegrationsService & IntegrationsController', () => {
     expect(typeof updateArgs.data['encryptedCredentials']).toBe('string');
     expect(typeof updateArgs.data['iv']).toBe('string');
     expect(typeof updateArgs.data['authTag']).toBe('string');
+  });
+
+  it('manual resume (isActive=true) clears the auto-pause marker and resets the circuit breaker counter; deactivation does not', async () => {
+    const workspaceId = randomUUID();
+    const integrationId = randomUUID();
+    integrationFindFirstMock.mockResolvedValue({
+      id: integrationId,
+      provider: IntegrationProvider.CUSTOM_WEBHOOK,
+    });
+    integrationUpdateMock.mockResolvedValue({ id: integrationId });
+
+    await service.updateIntegration(workspaceId, integrationId, { isActive: true });
+    const resumeArgs = integrationUpdateMock.mock.calls[0]![0] as { data: Record<string, unknown> };
+    expect(resumeArgs.data).toMatchObject({ isActive: true, pausedAt: null, pausedReason: null });
+    expect(circuitBreakerResetMock).toHaveBeenCalledWith(integrationId);
+
+    circuitBreakerResetMock.mockClear();
+    await service.updateIntegration(workspaceId, integrationId, { isActive: false });
+    const pauseArgs = integrationUpdateMock.mock.calls[1]![0] as { data: Record<string, unknown> };
+    expect(pauseArgs.data).not.toHaveProperty('pausedAt');
+    expect(circuitBreakerResetMock).not.toHaveBeenCalled();
   });
 
   it('validates CreateIntegrationDto and TestIntegrationDto class-validator constraints', async () => {

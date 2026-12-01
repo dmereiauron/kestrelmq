@@ -17,6 +17,17 @@ function buildValidEnv(overrides: Record<string, unknown> = {}): Record<string, 
   };
 }
 
+describe('validateEnv circuit breaker & secret rotation', () => {
+  it('defaults CIRCUIT_BREAKER_THRESHOLD=25 and SECRET_ROTATION_GRACE_HOURS=24, accepts 0 to disable', () => {
+    const defaults = validateEnv(buildValidEnv());
+    expect(defaults.CIRCUIT_BREAKER_THRESHOLD).toBe(25);
+    expect(defaults.SECRET_ROTATION_GRACE_HOURS).toBe(24);
+    expect(validateEnv(buildValidEnv({ CIRCUIT_BREAKER_THRESHOLD: '0' })).CIRCUIT_BREAKER_THRESHOLD).toBe(0);
+    expect(() => validateEnv(buildValidEnv({ CIRCUIT_BREAKER_THRESHOLD: '-1' }))).toThrow();
+    expect(() => validateEnv(buildValidEnv({ SECRET_ROTATION_GRACE_HOURS: '721' }))).toThrow();
+  });
+});
+
 describe('validateEnv', () => {
   it('parses valid configuration and coerces PORT and JWT TTLs to numbers', () => {
     const raw = buildValidEnv({

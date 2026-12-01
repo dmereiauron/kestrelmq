@@ -72,7 +72,13 @@ When dispatching outbound webhooks to a client URL, the worker attaches:
 Signature formula:
 `HMAC-SHA256("{timestamp}.{rawJsonBody}", workspace_signing_secret)`
 
+**Rotation grace window.** `POST /v1/workspaces/:id/rotate-secret` keeps the outgoing secret (AES-256-GCM encrypted in `previous_signing_secret_encrypted`) until `previous_signing_secret_expires_at` (default 24h, body `gracePeriodHours` `0`-`720`, `0` = immediate invalidation). While `expires_at > now()` the worker signs with both secrets and emits `X-KestrelMQ-Signature: v1=<new_hex>,v1=<old_hex>`; receivers accept the request if any `v1=` entry matches. Expiry is enforced lazily at signing time and the daily maintenance job nulls expired columns.
+
 Receiving servers can verify authenticity and prevent replay attacks by rejecting timestamps older than 5 minutes.
+
+
+### 3.4.1. Integration Circuit Breaker
+Consecutive terminal, `5xx` and timeout/network delivery failures per outbound integration are counted atomically in Redis (`kmq:cb:failures:{integrationId}`, 7d TTL). Any `2xx` resets the counter to `0`. `429`, configuration, template and SSRF errors do not count. When the counter reaches `CIRCUIT_BREAKER_THRESHOLD` (default `25`, `0` disables) the integration is auto-paused (`is_active=false`, `paused_at`, `paused_reason`) via a conditional update (exactly once across workers) and one deduplicated alert (`jobId = integration-paused:{id}:{pausedAtMs}`) is queued on `quota-alerts` and mailed to workspace `OWNER`/`ADMIN` users through `MailProviderPort`. `PATCH /v1/integrations/:id { "isActive": true }` clears the pause markers and the counter.
 
 ### 3.5. Inbound Webhook Flow (Inbound Ingestion & Buffering Flow)
 1. External provider (Stripe / Shopify / Monobank / Custom) sends `POST /v1/inbound/:sourceSlug`.
@@ -101,6 +107,8 @@ Receiving servers can verify authenticity and prevent replay attacks by rejectin
    - `slug` (VARCHAR, UNIQUE)
    - `plan` (ENUM: `FREE`, `PRO`)
    - `webhook_signing_secret` (VARCHAR)
+   - `previous_signing_secret_encrypted` (TEXT, NULLABLE) — outgoing secret kept during the rotation grace window
+   - `previous_signing_secret_expires_at` (TIMESTAMP, NULLABLE)
    - `created_at` (TIMESTAMP), `updated_at` (TIMESTAMP)
 
 3. **`workspace_members`** — User-to-workspace membership & RBAC.
@@ -130,6 +138,8 @@ Receiving servers can verify authenticity and prevent replay attacks by rejectin
    - `iv` (VARCHAR)
    - `auth_tag` (VARCHAR)
    - `is_active` (BOOLEAN, DEFAULT true)
+   - `paused_at` (TIMESTAMP, NULLABLE) — set when the circuit breaker auto-paused the integration
+   - `paused_reason` (TEXT, NULLABLE)
    - `created_at` (TIMESTAMP), `updated_at` (TIMESTAMP)
 
 6. **`templates`** — Message templates.
@@ -254,7 +264,7 @@ Receiving servers can verify authenticity and prevent replay attacks by rejectin
 | `PATCH` | `/v1/workspaces/:id` | Access JWT (`OWNER, ADMIN`) | Update `name` / `plan` (`FREE`, `PRO`); returns workspace with recalculated entitlements. Plan changes rejected when `BILLING_MODE=cloud` | `200, 400, 403, 404` |
 | `POST` | `/v1/workspaces/:id/members` | Access JWT (`OWNER, ADMIN`) | Add member to workspace | `201, 403, 404, 409` |
 | `POST` | `/v1/workspaces/:id/api-keys` | Access JWT (`OWNER, ADMIN`) | Generate new API key `kmq_live_...` | `201, 403` |
-| `POST` | `/v1/workspaces/:id/rotate-secret` | Access JWT (`OWNER, ADMIN`) | Rotate workspace outbound `webhook_signing_secret` | `200, 403, 404` |
+| `POST` | `/v1/workspaces/:id/rotate-secret` | Access JWT (`OWNER, ADMIN`) | Rotate workspace outbound `webhook_signing_secret`; optional body `{ gracePeriodHours }` (default `SECRET_ROTATION_GRACE_HOURS`=24, `0` = no grace). Response includes `previousSigningSecretExpiresAt` | `200, 400, 403, 404` |
 | `POST` | `/v1/integrations` | Access JWT (`OWNER, ADMIN`) | Create provider integration | `201, 400` |
 | `GET` | `/v1/integrations` | Access JWT (`OWNER, ADMIN, VIEWER`) | List workspace integrations | `200` |
 | `POST` | `/v1/integrations/:id/test` | Access JWT (`OWNER, ADMIN`) | Send test connectivity ping | `200, 400, 404, 502` |

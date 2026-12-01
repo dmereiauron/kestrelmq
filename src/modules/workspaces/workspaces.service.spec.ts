@@ -19,6 +19,7 @@ import type { DeliveryQuotaService } from '../billing/delivery-quota.service.js'
 import { AddWorkspaceMemberDto } from './dto/add-workspace-member.dto.js';
 import { CreateApiKeyDto } from './dto/create-api-key.dto.js';
 import { CreateWorkspaceDto } from './dto/create-workspace.dto.js';
+import { RotateSecretDto } from './dto/rotate-secret.dto.js';
 import { UpdateWorkspaceDto } from './dto/update-workspace.dto.js';
 import { WorkspacesController } from './workspaces.controller.js';
 import { WorkspacesService } from './workspaces.service.js';
@@ -252,21 +253,65 @@ describe('WorkspacesService & WorkspacesController', () => {
     const updatedAt = new Date();
 
     workspaceFindUniqueMock.mockResolvedValueOnce(null);
-    await expect(controller.rotateSecret(workspaceId)).rejects.toThrow(NotFoundException);
+    await expect(controller.rotateSecret(workspaceId, {})).rejects.toThrow(NotFoundException);
 
-    workspaceFindUniqueMock.mockResolvedValueOnce({ id: workspaceId });
+    workspaceFindUniqueMock.mockResolvedValueOnce({ id: workspaceId, webhookSigningSecret: 'whsec_old' });
     workspaceUpdateMock.mockImplementationOnce(
       async ({ data }: { data: { webhookSigningSecret: string } }) => ({
         id: workspaceId,
         webhookSigningSecret: data.webhookSigningSecret,
+        previousSigningSecretExpiresAt: null,
         updatedAt,
       }),
     );
 
-    const rotated = await controller.rotateSecret(workspaceId);
+    const rotated = await controller.rotateSecret(workspaceId, { gracePeriodHours: 0 });
     expect(rotated.id).toBe(workspaceId);
     expect(rotated.webhookSigningSecret).toMatch(/^whsec_[0-9a-f]{64}$/);
     expect(rotated.updatedAt).toBe(updatedAt);
+  });
+
+  it('rotate-secret keeps the encrypted outgoing secret for the grace window (default 24h, custom hours) and drops it for 0', async () => {
+    const workspaceId = randomUUID();
+    const oldSecret = `whsec_${randomBytes(32).toString('hex')}`;
+    const svc = buildService('self-hosted', { SECRET_ROTATION_GRACE_HOURS: 24 });
+    workspaceFindUniqueMock.mockResolvedValue({ id: workspaceId, webhookSigningSecret: oldSecret });
+    workspaceUpdateMock.mockImplementation(
+      async ({ data }: { data: Record<string, unknown> }) => ({
+        id: workspaceId,
+        webhookSigningSecret: data['webhookSigningSecret'],
+        previousSigningSecretExpiresAt: data['previousSigningSecretExpiresAt'],
+        updatedAt: new Date(),
+      }),
+    );
+    const lastData = (): Record<string, unknown> =>
+      (workspaceUpdateMock.mock.calls.at(-1)![0] as { data: Record<string, unknown> }).data;
+
+    const before = Date.now();
+    await svc.rotateWebhookSecret(workspaceId);
+    const stored = lastData();
+    expect(cryptoService.decrypt(stored['previousSigningSecretEncrypted'] as string)).toBe(oldSecret);
+    expect(stored['previousSigningSecretEncrypted']).not.toContain(oldSecret);
+    const expiresMs = (stored['previousSigningSecretExpiresAt'] as Date).getTime();
+    expect(expiresMs).toBeGreaterThanOrEqual(before + 24 * 3_600_000);
+    expect(expiresMs).toBeLessThanOrEqual(Date.now() + 24 * 3_600_000);
+
+    await svc.rotateWebhookSecret(workspaceId, { gracePeriodHours: 2 });
+    const twoHours = (lastData()['previousSigningSecretExpiresAt'] as Date).getTime();
+    expect(twoHours).toBeLessThanOrEqual(Date.now() + 2 * 3_600_000);
+    expect(twoHours).toBeGreaterThan(Date.now() + 3_600_000);
+
+    await svc.rotateWebhookSecret(workspaceId, { gracePeriodHours: 0 });
+    expect(lastData()['previousSigningSecretEncrypted']).toBeNull();
+    expect(lastData()['previousSigningSecretExpiresAt']).toBeNull();
+  });
+
+  it('validates RotateSecretDto gracePeriodHours bounds', async () => {
+    expect(await validate(plainToInstance(RotateSecretDto, {}))).toHaveLength(0);
+    expect(await validate(plainToInstance(RotateSecretDto, { gracePeriodHours: 0 }))).toHaveLength(0);
+    expect(await validate(plainToInstance(RotateSecretDto, { gracePeriodHours: -1 }))).not.toHaveLength(0);
+    expect(await validate(plainToInstance(RotateSecretDto, { gracePeriodHours: 721 }))).not.toHaveLength(0);
+    expect(await validate(plainToInstance(RotateSecretDto, { gracePeriodHours: 1.5 }))).not.toHaveLength(0);
   });
 
   it('GET usage returns quota state, overage count and plan limit; 404 for unknown workspaces', async () => {

@@ -175,6 +175,27 @@ export class CryptoService {
   }
 
   /**
+   * Builds the `X-KestrelMQ-Signature` header value. With one secret it is `v1=<hex>`; during a rotation
+   * grace window the previous secret is appended: `v1=<new_hex>,v1=<old_hex>`.
+   */
+  signWebhookPayloadMulti(
+    rawBody: string | Buffer,
+    secrets: readonly string[],
+    timestampSec?: number,
+  ): WebhookSignatureResult {
+    const [primary, ...rest] = secrets;
+    if (primary === undefined) {
+      throw new Error('At least one webhook signing secret is required');
+    }
+    const first = this.signWebhookPayload(rawBody, primary, timestampSec);
+    const signatures = [first.signature];
+    for (const secret of rest) {
+      signatures.push(this.signWebhookPayload(rawBody, secret, first.timestamp).signature);
+    }
+    return { timestamp: first.timestamp, signature: signatures.join(',') };
+  }
+
+  /**
    * Verifies a timestamped `v1=<hex>` HMAC-SHA256 webhook signature in constant time (`timingSafeEqual`)
    * and enforces replay-attack window (`toleranceSec`, default 300s).
    */
@@ -185,7 +206,16 @@ export class CryptoService {
     secret: string,
     toleranceSec: number = CryptoService.DEFAULT_WEBHOOK_TOLERANCE_SEC,
   ): boolean {
-    if (secret.length === 0 || !signatureHeader.startsWith('v1=')) {
+    if (secret.length === 0) {
+      return false;
+    }
+
+    // A header may carry several comma-separated `v1=` entries (rotation grace window); any match is valid.
+    const candidates = signatureHeader
+      .split(',')
+      .map((part) => part.trim())
+      .filter((part) => part.startsWith('v1='));
+    if (candidates.length === 0) {
       return false;
     }
 
@@ -200,22 +230,24 @@ export class CryptoService {
       return false;
     }
 
-    const providedHex = signatureHeader.slice(3);
-    if (!/^[0-9a-fA-F]{64}$/.test(providedHex)) {
-      return false;
-    }
-
     const { signature: expectedHeader } = this.signWebhookPayload(
       rawBody,
       secret,
       parsedTimestamp,
     );
-    const expectedHex = expectedHeader.slice(3);
+    const expectedBuf = Buffer.from(expectedHeader.slice(3), 'hex');
 
-    const providedBuf = Buffer.from(providedHex, 'hex');
-    const expectedBuf = Buffer.from(expectedHex, 'hex');
-
-    return timingSafeEqual(providedBuf, expectedBuf);
+    let matched = false;
+    for (const candidate of candidates) {
+      const providedHex = candidate.slice(3);
+      if (!/^[0-9a-fA-F]{64}$/.test(providedHex)) {
+        continue;
+      }
+      if (timingSafeEqual(Buffer.from(providedHex, 'hex'), expectedBuf)) {
+        matched = true;
+      }
+    }
+    return matched;
   }
 
   /**

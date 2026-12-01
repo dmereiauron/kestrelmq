@@ -24,6 +24,7 @@ function createHarness() {
     count: args.where.id.in.length,
   }));
   const upsertJobScheduler = vi.fn().mockResolvedValue({});
+  const workspaceUpdateMany = vi.fn().mockResolvedValue({ count: 0 });
 
   const processor = new RetentionProcessor(
     {
@@ -35,6 +36,7 @@ function createHarness() {
         findMany: deliveryFindMany,
         deleteMany: deliveryDeleteMany,
       },
+      workspace: { updateMany: workspaceUpdateMany },
     } as unknown as PrismaService,
     {
       upsertJobScheduler,
@@ -48,8 +50,27 @@ function createHarness() {
     deliveryFindMany,
     deliveryDeleteMany,
     upsertJobScheduler,
+    workspaceUpdateMany,
   };
 }
+
+describe('RetentionProcessor expired signing secret cleanup', () => {
+  it('nulls out rotation-grace secrets whose window has elapsed', async () => {
+    const { processor, workspaceUpdateMany } = createHarness();
+    const nowMs = Date.parse('2026-12-01T12:00:00.000Z');
+
+    await processor.process({ data: { nowMs } } as unknown as Job<
+      CleanupDeliveryAttemptsJobPayload,
+      RetentionCleanupResult,
+      string
+    >);
+
+    expect(workspaceUpdateMany).toHaveBeenCalledWith({
+      where: { previousSigningSecretExpiresAt: { lte: new Date(nowMs) } },
+      data: { previousSigningSecretEncrypted: null, previousSigningSecretExpiresAt: null },
+    });
+  });
+});
 
 describe('RetentionProcessor', () => {
   it('registers daily cleanup-delivery-attempts repeatable job scheduler on module init', async () => {

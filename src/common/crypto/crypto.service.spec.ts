@@ -203,6 +203,29 @@ describe('CryptoService', () => {
       ).toBe(true);
     });
 
+    it('emits v1=<new>,v1=<old> for dual-secret signing and verifies with either secret', () => {
+      const newSecret = randomBytes(24).toString('hex');
+      const oldSecret = randomBytes(24).toString('hex');
+      const body = '{"event":"order.paid"}';
+      const ts = Math.floor(Date.now() / 1000);
+
+      const single = service.signWebhookPayloadMulti(body, [newSecret], ts);
+      expect(single.signature).toMatch(/^v1=[0-9a-f]{64}$/);
+
+      const dual = service.signWebhookPayloadMulti(body, [newSecret, oldSecret], ts);
+      expect(dual.timestamp).toBe(ts);
+      expect(dual.signature).toBe(
+        `${service.signWebhookPayload(body, newSecret, ts).signature},${service.signWebhookPayload(body, oldSecret, ts).signature}`,
+      );
+      expect(dual.signature).toMatch(/^v1=[0-9a-f]{64},v1=[0-9a-f]{64}$/);
+
+      expect(service.verifyWebhookSignature(body, dual.signature, ts, newSecret)).toBe(true);
+      expect(service.verifyWebhookSignature(body, dual.signature, ts, oldSecret)).toBe(true);
+      expect(service.verifyWebhookSignature(body, dual.signature, ts, randomBytes(24).toString('hex'))).toBe(false);
+      expect(service.verifyWebhookSignature(body, single.signature, ts, oldSecret)).toBe(false);
+      expect(() => service.signWebhookPayloadMulti(body, [], ts)).toThrow();
+    });
+
     it('throws when signing with an empty secret', () => {
       expect(() => service.signWebhookPayload('{}', '')).toThrow(
         /Webhook signing secret must not be empty/,

@@ -28,6 +28,7 @@ import { FreeWorkspaceLimitReachedException } from './free-workspace-limit.excep
 import type { AddWorkspaceMemberDto } from './dto/add-workspace-member.dto.js';
 import type { CreateApiKeyDto } from './dto/create-api-key.dto.js';
 import type { CreateWorkspaceDto } from './dto/create-workspace.dto.js';
+import type { RotateSecretDto } from './dto/rotate-secret.dto.js';
 import type { UpdateWorkspaceDto } from './dto/update-workspace.dto.js';
 
 export interface WorkspaceResponse {
@@ -105,6 +106,8 @@ export interface CreatedApiKeyResponse {
 export interface RotatedWebhookSecretResponse {
   readonly id: string;
   readonly webhookSigningSecret: string;
+  /** End of the grace window in which the previous secret is also signed with; `null` if none. */
+  readonly previousSigningSecretExpiresAt: Date | null;
   readonly updatedAt: Date;
 }
 
@@ -140,6 +143,7 @@ export class WorkspacesService {
   readonly #rateLimitConfig: PlanRateLimitConfig;
   readonly #billingMode: BillingMode;
   readonly #quotaService: DeliveryQuotaService;
+  readonly #defaultGraceHours: number;
 
   constructor(
     prismaService: PrismaService,
@@ -154,6 +158,7 @@ export class WorkspacesService {
     this.#quotaService = quotaService;
     this.#rateLimitConfig = readPlanRateLimitConfig(configService);
     this.#billingMode = configService.get('BILLING_MODE', { infer: true });
+    this.#defaultGraceHours = configService.get('SECRET_ROTATION_GRACE_HOURS', { infer: true }) ?? 24;
   }
 
   async getWorkspace(workspaceId: string): Promise<WorkspaceDetailsResponse> {
@@ -396,10 +401,18 @@ export class WorkspacesService {
     };
   }
 
-  async rotateWebhookSecret(workspaceId: string): Promise<RotatedWebhookSecretResponse> {
+  /**
+   * Rotates the outbound signing secret. The outgoing secret is kept encrypted for `gracePeriodHours`
+   * (default `SECRET_ROTATION_GRACE_HOURS`, `0` = invalidate immediately) so receivers can switch keys
+   * without downtime; the worker then signs with both (`v1=<new>,v1=<old>`).
+   */
+  async rotateWebhookSecret(
+    workspaceId: string,
+    dto?: RotateSecretDto,
+  ): Promise<RotatedWebhookSecretResponse> {
     const existing = await this.#prismaService.workspace.findUnique({
       where: { id: workspaceId },
-      select: { id: true },
+      select: { id: true, webhookSigningSecret: true },
     });
 
     if (!existing) {
@@ -408,12 +421,24 @@ export class WorkspacesService {
 
     const webhookSigningSecret = `${WorkspacesService.WEBHOOK_SECRET_PREFIX}${randomBytes(32).toString('hex')}`;
 
+    const graceHours = dto?.gracePeriodHours ?? this.#defaultGraceHours;
+    const keepPrevious = graceHours > 0;
+
     const updated = await this.#prismaService.workspace.update({
       where: { id: existing.id },
-      data: { webhookSigningSecret },
+      data: {
+        webhookSigningSecret,
+        previousSigningSecretEncrypted: keepPrevious
+          ? this.#cryptoService.encrypt(existing.webhookSigningSecret)
+          : null,
+        previousSigningSecretExpiresAt: keepPrevious
+          ? new Date(Date.now() + graceHours * 3_600_000)
+          : null,
+      },
       select: {
         id: true,
         webhookSigningSecret: true,
+        previousSigningSecretExpiresAt: true,
         updatedAt: true,
       },
     });

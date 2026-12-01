@@ -52,6 +52,41 @@ describe('WebhookAdapter', () => {
     vi.restoreAllMocks();
   });
 
+  describe('secret rotation grace window signatures', () => {
+    const body = JSON.stringify({ event: 'order.paid' });
+    const send = async (previousSigningSecret?: string): Promise<Record<string, string>> => {
+      post.mockResolvedValueOnce({ statusCode: 200, body: 'ok' });
+      await adapter.send({
+        credentials: { url: 'https://hooks.client.example/kestrel' },
+        content: { body },
+        metadata: {
+          workspaceSigningSecret,
+          ...(previousSigningSecret === undefined ? {} : { previousSigningSecret }),
+        },
+      });
+      return (post.mock.calls.at(-1)![0] as { headers: Record<string, string> }).headers;
+    };
+
+    it('signs with both secrets as v1=<new>,v1=<old> while a previous secret is supplied', async () => {
+      const previous = `whsec_${randomBytes(24).toString('hex')}`;
+      const headers = await send(previous);
+      const header = headers['X-KestrelMQ-Signature']!;
+      const ts = Number(headers['X-KestrelMQ-Timestamp']);
+
+      expect(header).toMatch(/^v1=[0-9a-f]{64},v1=[0-9a-f]{64}$/);
+      const [first, second] = header.split(',');
+      expect(first).toBe(cryptoService.signWebhookPayload(body, workspaceSigningSecret, ts).signature);
+      expect(second).toBe(cryptoService.signWebhookPayload(body, previous, ts).signature);
+      expect(cryptoService.verifyWebhookSignature(body, header, ts, workspaceSigningSecret)).toBe(true);
+      expect(cryptoService.verifyWebhookSignature(body, header, ts, previous)).toBe(true);
+    });
+
+    it('falls back to a single v1=<new> when no (or an identical) previous secret is supplied', async () => {
+      expect((await send())['X-KestrelMQ-Signature']).toMatch(/^v1=[0-9a-f]{64}$/);
+      expect((await send(workspaceSigningSecret))['X-KestrelMQ-Signature']).toMatch(/^v1=[0-9a-f]{64}$/);
+    });
+  });
+
   it('sends HTTP POST with 10s AbortSignal timeout and verifiable v1= HMAC-SHA256 headers while blocking reserved header overrides', async () => {
     expect(adapter.provider).toBe(IntegrationProvider.CUSTOM_WEBHOOK);
     expect(adapter.channel).toBe(IntegrationChannel.WEBHOOK);

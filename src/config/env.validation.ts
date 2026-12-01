@@ -62,6 +62,10 @@ export const envSchema = z
       .transform((val) => (val && val.length > 0 ? val : undefined))
       .pipe(z.url({ protocol: /^https?$/, error: 'PUBLIC_API_URL must be a valid http(s) URL' }).optional()),
     WORKER_SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().positive().default(25_000),
+    /** Consecutive terminal/5xx/timeout failures that auto-pause an outbound integration (`0` disables). */
+    CIRCUIT_BREAKER_THRESHOLD: z.coerce.number().int().min(0).default(25),
+    /** Default grace window (hours) during which a rotated-out webhook signing secret still signs requests. */
+    SECRET_ROTATION_GRACE_HOURS: z.coerce.number().int().min(0).max(720).default(24),
     RESEND_API_KEY: z
       .string()
       .trim()

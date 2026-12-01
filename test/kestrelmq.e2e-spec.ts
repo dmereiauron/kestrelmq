@@ -115,6 +115,7 @@ describe('KestrelMQ End-to-End Integration Suite (Testcontainers)', () => {
   let accessToken = '';
   let workspaceId = '';
   let webhookSigningSecret = '';
+  let previousWebhookSigningSecret = '';
   let apiKey = '';
   let outboundIntegrationId = '';
   let orderTemplateId = '';
@@ -222,6 +223,9 @@ describe('KestrelMQ End-to-End Integration Suite (Testcontainers)', () => {
     expect(rotatedSecretRes.body.webhookSigningSecret).toMatch(/^whsec_/);
     expect(rotatedSecretRes.body.webhookSigningSecret).not.toBe(initialSecret);
     webhookSigningSecret = rotatedSecretRes.body.webhookSigningSecret;
+    previousWebhookSigningSecret = initialSecret;
+    // Default grace window (24h): the outgoing secret keeps signing alongside the new one.
+    expect(rotatedSecretRes.body.previousSigningSecretExpiresAt).not.toBeNull();
 
     // 3. Generate API Key
     const apiKeyRes = await httpJson<CreatedApiKeyResponse>(
@@ -525,8 +529,13 @@ describe('KestrelMQ End-to-End Integration Suite (Testcontainers)', () => {
     const sigHeader = webhookReq.headers['x-kestrelmq-signature'];
     expect(typeof tsHeader).toBe('string');
     expect(typeof sigHeader).toBe('string');
+    // Flow 1 rotated with the default 24h grace window, so both secrets sign: v1=<new>,v1=<old>
     expect(sigHeader).toBe(
-      computeExpectedKestrelSignature(tsHeader as string, webhookReq.rawBody, webhookSigningSecret),
+      [webhookSigningSecret, previousWebhookSigningSecret]
+        .map((secret) =>
+          computeExpectedKestrelSignature(tsHeader as string, webhookReq.rawBody, secret),
+        )
+        .join(','),
     );
 
     // Poll delivery via @kestrelmq/sdk until DELIVERED with audit trail
@@ -1030,5 +1039,182 @@ describe('KestrelMQ End-to-End Integration Suite (Testcontainers)', () => {
     } finally {
       await client.close();
     }
+  });
+
+  it('Flow 7: Zero-downtime secret rotation (v1=<new>,v1=<old> -> expiry fallback -> immediate invalidation) and circuit breaker auto-pause -> manual resume -> counter reset', async () => {
+    const { RedisService } = await import('../src/common/redis/redis.service.js');
+    const redis = env.app.get(RedisService);
+
+    const workspaceRes = await httpJson<CreatedWorkspaceResponse>(env.apiBaseUrl, '/v1/workspaces', {
+      method: 'POST',
+      token: accessToken,
+      json: { name: 'Rotation & Breaker Workspace', slug: `rot-cb-${randomBytes(3).toString('hex')}` },
+    });
+    expect(workspaceRes.status).toBe(201);
+    const wsId = workspaceRes.body.id;
+    const secretV0 = workspaceRes.body.webhookSigningSecret;
+
+    const keyRes = await httpJson<CreatedApiKeyResponse>(
+      env.apiBaseUrl,
+      `/v1/workspaces/${wsId}/api-keys`,
+      { method: 'POST', token: accessToken, json: { name: 'Flow 7 Key' } },
+    );
+    expect(keyRes.status).toBe(201);
+    const flowKey = keyRes.body.apiKey;
+
+    const createIntegration = async (name: string, path: string, eventName: string) => {
+      const integrationRes = await httpJson<IntegrationResponse>(env.apiBaseUrl, '/v1/integrations', {
+        method: 'POST',
+        token: accessToken,
+        workspaceId: wsId,
+        json: {
+          name,
+          channel: 'WEBHOOK',
+          provider: 'CUSTOM_WEBHOOK',
+          credentials: { url: env.sink.urlFor(path) },
+        },
+      });
+      expect(integrationRes.status).toBe(201);
+      const ruleRes = await httpJson<RoutingRuleResponse>(env.apiBaseUrl, '/v1/rules', {
+        method: 'POST',
+        token: accessToken,
+        workspaceId: wsId,
+        json: { eventName, integrationId: integrationRes.body.id },
+      });
+      expect(ruleRes.status).toBe(201);
+      return integrationRes.body.id;
+    };
+    const sendEvent = async (event: string) => {
+      const res = await httpJson<{ readonly deliveryIds: readonly string[] }>(env.apiBaseUrl, '/v1/events', {
+        method: 'POST',
+        token: flowKey,
+        json: { event, payload: { n: randomUUID() } },
+      });
+      expect(res.status).toBe(202);
+      return res.body.deliveryIds[0]!;
+    };
+    const signatures = (req: { headers: Record<string, string | string[] | undefined>; rawBody: string }) => ({
+      header: req.headers['x-kestrelmq-signature'] as string,
+      expected: (...secrets: string[]) =>
+        secrets
+          .map((secret) =>
+            computeExpectedKestrelSignature(req.headers['x-kestrelmq-timestamp'] as string, req.rawBody, secret),
+          )
+          .join(','),
+    });
+
+    // --- A. Secret rotation grace window ---
+    env.sink.clearRequests('/sink/rotation');
+    await createIntegration('Rotation Sink', '/sink/rotation', 'rotation.check');
+
+    const rotateRes = await httpJson<RotatedWebhookSecretResponse>(
+      env.apiBaseUrl,
+      `/v1/workspaces/${wsId}/rotate-secret`,
+      { method: 'POST', token: accessToken, json: {} },
+    );
+    expect(rotateRes.status).toBe(200);
+    const secretV1 = rotateRes.body.webhookSigningSecret;
+    const graceMs = new Date(rotateRes.body.previousSigningSecretExpiresAt as unknown as string).getTime() - Date.now();
+    expect(graceMs).toBeGreaterThan(23 * 3_600_000);
+    expect(graceMs).toBeLessThanOrEqual(24 * 3_600_000);
+
+    const storedWs = await env.prisma.workspace.findUniqueOrThrow({ where: { id: wsId } });
+    expect(storedWs.previousSigningSecretEncrypted).not.toBeNull();
+    expect(storedWs.previousSigningSecretEncrypted).not.toContain(secretV0);
+
+    await sendEvent('rotation.check');
+    let received = await env.sink.waitForRequests('/sink/rotation', 1, 15_000);
+    let sig = signatures(received[0]!);
+    expect(sig.header).toMatch(/^v1=[0-9a-f]{64},v1=[0-9a-f]{64}$/);
+    expect(sig.header).toBe(sig.expected(secretV1, secretV0));
+
+    // 24h later: previous secret expired -> lazy expiry falls back to a single v1=<new>
+    await env.prisma.workspace.update({
+      where: { id: wsId },
+      data: { previousSigningSecretExpiresAt: new Date(Date.now() - 1_000) },
+    });
+    await sendEvent('rotation.check');
+    received = await env.sink.waitForRequests('/sink/rotation', 2, 15_000);
+    sig = signatures(received[1]!);
+    expect(sig.header).toMatch(/^v1=[0-9a-f]{64}$/);
+    expect(sig.header).toBe(sig.expected(secretV1));
+
+    // Immediate invalidation: gracePeriodHours=0 stores no previous secret
+    const hardRotate = await httpJson<RotatedWebhookSecretResponse>(
+      env.apiBaseUrl,
+      `/v1/workspaces/${wsId}/rotate-secret`,
+      { method: 'POST', token: accessToken, json: { gracePeriodHours: 0 } },
+    );
+    expect(hardRotate.status).toBe(200);
+    expect(hardRotate.body.previousSigningSecretExpiresAt).toBeNull();
+    const hardStored = await env.prisma.workspace.findUniqueOrThrow({ where: { id: wsId } });
+    expect(hardStored.previousSigningSecretEncrypted).toBeNull();
+    await sendEvent('rotation.check');
+    received = await env.sink.waitForRequests('/sink/rotation', 3, 15_000);
+    sig = signatures(received[2]!);
+    expect(sig.header).toBe(sig.expected(hardRotate.body.webhookSigningSecret));
+
+    const invalidGrace = await httpJson<unknown>(env.apiBaseUrl, `/v1/workspaces/${wsId}/rotate-secret`, {
+      method: 'POST',
+      token: accessToken,
+      json: { gracePeriodHours: 100_000 },
+    });
+    expect(invalidGrace.status).toBe(400);
+
+    // --- B. Circuit breaker (CIRCUIT_BREAKER_THRESHOLD=3 in the E2E harness) ---
+    env.sink.clearRequests('/sink/breaker');
+    env.sink.setDefaultResponse('/sink/breaker', { statusCode: 503, body: '{"error":"down"}' });
+    const breakerIntegrationId = await createIntegration('Breaker Sink', '/sink/breaker', 'breaker.check');
+    const counterKey = `kmq:cb:failures:${breakerIntegrationId}`;
+
+    const failingDeliveryId = await sendEvent('breaker.check');
+    const paused = await pollUntil(
+      () => env.prisma.integration.findUniqueOrThrow({ where: { id: breakerIntegrationId } }),
+      (integration) => !integration.isActive,
+      { timeoutMs: 20_000, description: 'circuit breaker to auto-pause the integration' },
+    );
+    expect(paused.pausedAt).not.toBeNull();
+    expect(paused.pausedReason).toContain('3 consecutive delivery failures');
+    expect(env.sink.getRequests('/sink/breaker')).toHaveLength(3);
+    expect(await redis.get(counterKey)).toBeNull();
+
+    // The in-flight delivery's next attempt hits the paused integration and fails terminally (no more sink traffic)
+    await pollUntil(
+      () => env.prisma.delivery.findUniqueOrThrow({ where: { id: failingDeliveryId } }),
+      (delivery) => delivery.status === 'FAILED',
+      { timeoutMs: 20_000, description: 'delivery to fail once the integration is paused' },
+    );
+    expect(env.sink.getRequests('/sink/breaker')).toHaveLength(3);
+
+    // Manual resume clears the pause marker and the failure counter
+    const resumed = await httpJson<IntegrationResponse>(
+      env.apiBaseUrl,
+      `/v1/integrations/${breakerIntegrationId}`,
+      { method: 'PATCH', token: accessToken, workspaceId: wsId, json: { isActive: true } },
+    );
+    expect(resumed.status).toBe(200);
+    expect(resumed.body.isActive).toBe(true);
+    expect(resumed.body.pausedAt).toBeNull();
+    expect(resumed.body.pausedReason).toBeNull();
+    expect(await redis.get(counterKey)).toBeNull();
+
+    // Two failures then a 2xx: the success resets the consecutive counter to zero
+    env.sink.clearRequests('/sink/breaker');
+    env.sink.enqueueResponses('/sink/breaker', [
+      { statusCode: 503 },
+      { statusCode: 503 },
+      { statusCode: 200, body: '{"ok":true}' },
+    ]);
+    const recoveringDeliveryId = await sendEvent('breaker.check');
+    await pollUntil(
+      () => env.prisma.delivery.findUniqueOrThrow({ where: { id: recoveringDeliveryId } }),
+      (delivery) => delivery.status === 'DELIVERED',
+      { timeoutMs: 20_000, description: 'delivery to recover after two failures' },
+    );
+    expect(await redis.get(counterKey)).toBeNull();
+    const stillActive = await env.prisma.integration.findUniqueOrThrow({
+      where: { id: breakerIntegrationId },
+    });
+    expect(stillActive.isActive).toBe(true);
   });
 });

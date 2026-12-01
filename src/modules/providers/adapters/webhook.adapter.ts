@@ -85,9 +85,12 @@ export class WebhookAdapter extends NotificationProvider {
     }
 
     const rawBody = request.content.body;
-    const { timestamp, signature } = this.#cryptoService.signWebhookPayload(
+    const previousSecret = request.metadata?.previousSigningSecret?.trim();
+    const { timestamp, signature } = this.#cryptoService.signWebhookPayloadMulti(
       rawBody,
-      signingSecret,
+      previousSecret && previousSecret !== signingSecret
+        ? [signingSecret, previousSecret]
+        : [signingSecret],
       request.metadata?.timestampSec,
     );
 
@@ -128,7 +131,10 @@ export class WebhookAdapter extends NotificationProvider {
       const rawMessage = error instanceof Error ? error.message : 'Outbound webhook network error';
       throw new ProviderDeliveryError({
         provider: this.provider,
-        message: redactSecretsFromText(`Webhook request failed: ${rawMessage}`, [signingSecret]),
+        message: redactSecretsFromText(
+          `Webhook request failed: ${rawMessage}`,
+          previousSecret ? [signingSecret, previousSecret] : [signingSecret],
+        ),
         retryable: true,
         statusCode: null,
         responseBody: null,

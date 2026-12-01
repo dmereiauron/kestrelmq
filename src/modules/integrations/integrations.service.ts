@@ -6,6 +6,7 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { CryptoService } from '../../common/crypto/crypto.service.js';
+import { CircuitBreakerService } from './circuit-breaker.service.js';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import {
   SsrfGuard,
@@ -35,6 +36,9 @@ export interface IntegrationResponse {
   readonly channel: IntegrationChannel;
   readonly provider: IntegrationProvider;
   readonly isActive: boolean;
+  /** Set when the circuit breaker auto-paused the integration; cleared on resume. */
+  readonly pausedAt: Date | null;
+  readonly pausedReason: string | null;
   readonly createdAt: Date;
   readonly updatedAt: Date;
 }
@@ -61,6 +65,8 @@ const SAFE_INTEGRATION_SELECT = {
   channel: true,
   provider: true,
   isActive: true,
+  pausedAt: true,
+  pausedReason: true,
   createdAt: true,
   updatedAt: true,
 } as const;
@@ -71,17 +77,20 @@ export class IntegrationsService {
   readonly #cryptoService: CryptoService;
   readonly #providerFactory: ProviderFactory;
   readonly #ssrfGuard: SsrfGuard;
+  readonly #circuitBreaker: CircuitBreakerService;
 
   constructor(
     prismaService: PrismaService,
     cryptoService: CryptoService,
     providerFactory: ProviderFactory,
     ssrfGuard: SsrfGuard,
+    circuitBreaker: CircuitBreakerService,
   ) {
     this.#prismaService = prismaService;
     this.#cryptoService = cryptoService;
     this.#providerFactory = providerFactory;
     this.#ssrfGuard = ssrfGuard;
+    this.#circuitBreaker = circuitBreaker;
   }
 
   /** Rejects webhook targets that resolve to private/loopback/metadata ranges with `422`. */
@@ -166,6 +175,8 @@ export class IntegrationsService {
     const data: {
       name?: string;
       isActive?: boolean;
+      pausedAt?: null;
+      pausedReason?: null;
       encryptedCredentials?: string;
       iv?: string;
       authTag?: string;
@@ -181,6 +192,11 @@ export class IntegrationsService {
 
     if (dto.isActive !== undefined) {
       data.isActive = dto.isActive;
+      if (dto.isActive) {
+        // Manual resume/activate clears any circuit-breaker pause marker.
+        data.pausedAt = null;
+        data.pausedReason = null;
+      }
     }
 
     if (dto.credentials !== undefined) {
@@ -204,11 +220,17 @@ export class IntegrationsService {
       data.authTag = authTag;
     }
 
-    return this.#prismaService.integration.update({
+    const updated = await this.#prismaService.integration.update({
       where: { id: existing.id },
       data,
       select: SAFE_INTEGRATION_SELECT,
     });
+
+    if (dto.isActive === true) {
+      await this.#circuitBreaker.reset(existing.id);
+    }
+
+    return updated;
   }
 
   async listIntegrations(workspaceId: string): Promise<IntegrationResponse[]> {

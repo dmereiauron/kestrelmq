@@ -55,6 +55,20 @@ export const QUOTA_ALERT_JOB_NAMES = {
   SEND_QUOTA_ALERT: 'send-quota-alert',
 } as const;
 
+export const WORKSPACE_ALERT_JOB_NAMES = {
+  INTEGRATION_PAUSED: 'integration-paused-alert',
+} as const;
+
+export interface IntegrationPausedAlertJobPayload {
+  readonly workspaceId: string;
+  readonly integrationId: string;
+  readonly integrationName: string;
+  readonly reason: string;
+  readonly consecutiveFailures: number;
+  /** ISO timestamp of the pause event (also part of the dedupe `jobId`). */
+  readonly pausedAt: string;
+}
+
 export type QuotaAlertKind = 'WARNING' | 'LIMIT_REACHED' | 'OVERAGE_STARTED';
 
 export interface QuotaAlertJobPayload {

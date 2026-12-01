@@ -107,6 +107,16 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     throw new Error('Unexpected response from Redis sliding-window rate limiter script');
   }
 
+  /** Atomically increments an integer counter and (re)applies a TTL so abandoned counters expire. */
+  async incrWithTtl(key: string, ttlSeconds: number): Promise<number> {
+    const [incrResult] = (await this.#client.multi().incr(key).expire(key, ttlSeconds).exec()) ?? [];
+    const value = Number(incrResult?.[1]);
+    if (!Number.isFinite(value)) {
+      throw new Error('Unexpected response from Redis INCR');
+    }
+    return value;
+  }
+
   async del(...keys: string[]): Promise<number> {
     if (keys.length === 0) {
       return 0;

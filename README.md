@@ -315,6 +315,8 @@ Both processes validate their environment with Zod at boot (`src/config/env.vali
 | `COOKIE_SAMESITE` | `none` \| `lax` \| `strict` | `none` in production, `lax` otherwise | No | `SameSite` attribute of the session cookies. `none` is rejected unless `NODE_ENV=production`. |
 | `ALLOW_PRIVATE_WEBHOOK_TARGETS` | boolean | `false` | No | Dev/test only: skips the SSRF address block-list so webhooks can target `localhost` and private ranges (DNS pinning stays on). Boot fails if it is `true` with `NODE_ENV=production`. |
 | `WORKER_SHUTDOWN_TIMEOUT_MS` | positive integer | `25000` | No | Maximum time the worker drains in-flight jobs after `SIGTERM`/`SIGINT` before forcing shutdown. |
+| `CIRCUIT_BREAKER_THRESHOLD` | non-negative integer | `25` | No | Consecutive terminal/`5xx`/timeout delivery failures that auto-pause an outbound integration. `0` disables the circuit breaker. |
+| `SECRET_ROTATION_GRACE_HOURS` | integer `0`-`720` | `24` | No | Default grace window after `POST /v1/workspaces/:id/rotate-secret` during which the previous signing secret still signs requests. Overridable per call with `gracePeriodHours`. |
 | `RESEND_API_KEY` | string | unset | No | Resend API key for quota alert emails. Without it a no-op mail provider logs the intent. |
 | `MAIL_FROM` | string | unset | Only with `RESEND_API_KEY` | Sender address for quota alert emails, e.g. `KestrelMQ <notifications@example.com>`. Boot fails if `RESEND_API_KEY` is set without it. |
 
@@ -430,6 +432,20 @@ Deduplicate on `X-KestrelMQ-Delivery-Id` (store it for at least the retry window
 - **SSRF protection with DNS pinning.** Before every webhook delivery the worker resolves the hostname, rejects loopback, private, link-local and cloud-metadata addresses, and then connects to the validated IP only (custom socket `lookup`). A DNS rebinding answer between check and connect cannot redirect the request. For local testing set `ALLOW_PRIVATE_WEBHOOK_TARGETS=true`; the address block-list is then skipped, and boot fails if it is set with `NODE_ENV=production`. Inbound source `targetUrl` values are checked at delivery time.
 - **Credentials at rest.** Integration credentials and inbound signing secrets are encrypted with AES-256-GCM using `ENCRYPTION_MASTER_KEY` and decrypted only inside the worker.
 - **Signed requests.** Every webhook carries `X-KestrelMQ-Timestamp` and `X-KestrelMQ-Signature` (`v1=<HMAC-SHA256 of "{timestamp}.{body}">`, keyed with the workspace signing secret). See [Verifying Outbound Webhook Signatures](#verifying-outbound-webhook-signatures-x-kestrelmq-signature).
+
+### Zero-Downtime Secret Rotation
+
+`POST /v1/workspaces/:id/rotate-secret` (optional body `{ "gracePeriodHours": 0-720 }`, default `SECRET_ROTATION_GRACE_HOURS`=`24`, `0` invalidates the old secret immediately) issues a new `whsec_...` secret and keeps the outgoing one, encrypted with AES-256-GCM, for the grace window. While it is open the worker signs every request with both secrets:
+
+```text
+X-KestrelMQ-Signature: v1=<hmac with new secret>,v1=<hmac with old secret>
+```
+
+Receivers accept the request when **any** `v1=` entry matches their stored secret, so you can deploy the new secret on your side at any point inside the window. After `previousSigningSecretExpiresAt` the header falls back to a single `v1=<new>`; expiry is checked on every signing and the daily maintenance job nulls the stored old secret. Only one previous secret is retained: rotating twice inside the window drops the oldest.
+
+### Integration Circuit Breaker
+
+A failing destination should not burn retries forever. The worker counts consecutive failures per outbound integration in Redis (`kmq:cb:failures:{integrationId}`): terminal responses, `5xx`, timeouts and network errors count; `429`, configuration and SSRF errors do not; any `2xx` resets the counter. At `CIRCUIT_BREAKER_THRESHOLD` (default `25`, `0` disables) the integration is paused automatically: `isActive` becomes `false`, `pausedAt` and `pausedReason` are recorded, and one email alert per pause event goes to workspace `OWNER`/`ADMIN` users via the quota-alert queue (requires `RESEND_API_KEY`; otherwise the intent is logged). Deliveries that reach a paused integration fail terminally (`FAILED`) and can be replayed after the fix. Resume with `PATCH /v1/integrations/:id` `{ "isActive": true }`, which clears the pause markers and resets the counter.
 
 ### Operational Resilience
 
@@ -718,7 +734,7 @@ try {
 
 ### Verifying Outbound Webhook Signatures (`X-KestrelMQ-Signature`)
 
-Outbound webhooks attach `X-KestrelMQ-Timestamp` (Unix seconds), `X-KestrelMQ-Signature` (`v1=<hex>`), `X-KestrelMQ-Delivery-Id` and `X-KestrelMQ-Event-Id`:
+Outbound webhooks attach `X-KestrelMQ-Timestamp` (Unix seconds), `X-KestrelMQ-Signature` (`v1=<hex>`; during a [secret rotation grace window](#zero-downtime-secret-rotation) it holds two comma-separated entries, `v1=<new>,v1=<old>`), `X-KestrelMQ-Delivery-Id` and `X-KestrelMQ-Event-Id`:
 
 ```ts
 import { createHmac, timingSafeEqual } from 'node:crypto';
@@ -731,7 +747,11 @@ export function verifyKestrelWebhook(
   toleranceSec = 300,
 ): boolean {
   const timestamp = Number(timestampHeader);
-  if (!Number.isSafeInteger(timestamp) || !signatureHeader.startsWith('v1=')) {
+  const candidates = signatureHeader
+    .split(',')
+    .map((part) => part.trim())
+    .filter((part) => part.startsWith('v1='));
+  if (!Number.isSafeInteger(timestamp) || candidates.length === 0) {
     return false;
   }
   if (Math.abs(Math.floor(Date.now() / 1000) - timestamp) > toleranceSec) {
@@ -741,9 +761,11 @@ export function verifyKestrelWebhook(
   const expected = createHmac('sha256', workspaceSigningSecret)
     .update(`${timestamp}.${rawBody}`, 'utf8')
     .digest();
-  const provided = Buffer.from(signatureHeader.slice(3), 'hex');
-
-  return provided.byteLength === expected.byteLength && timingSafeEqual(provided, expected);
+  // Accept if ANY v1= entry matches (two entries while a rotation grace window is open).
+  return candidates.some((candidate) => {
+    const provided = Buffer.from(candidate.slice(3), 'hex');
+    return provided.byteLength === expected.byteLength && timingSafeEqual(provided, expected);
+  });
 }
 ```
 
