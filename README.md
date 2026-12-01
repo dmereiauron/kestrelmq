@@ -24,6 +24,7 @@ KestrelMQ decouples outbound notifications (Webhooks, Email via Mailgun, Telegra
   - [Environment Variables Reference](#environment-variables-reference)
   - [Workspace Plan Quotas & Self-Hosted Overrides](#workspace-plan-quotas--self-hosted-overrides)
   - [Rate Limit Response Headers](#rate-limit-response-headers)
+- [Reliability & Security Guarantees](#reliability--security-guarantees)
 - [Production Deployment & Operations](#production-deployment--operations)
   - [Database Migrations](#database-migrations)
   - [Reverse Proxy (Caddy & Nginx)](#reverse-proxy-caddy--nginx)
@@ -48,7 +49,7 @@ KestrelMQ decouples outbound notifications (Webhooks, Email via Mailgun, Telegra
   - Recursive sensitive-key redaction across logs and `delivery_attempts` audit snapshots.
 - **Routing, Templating & Schema Contracts:** Wildcard (`order.*`, `*`) and prototype-safe JsonLogic rule evaluation, sandboxed Handlebars templates with Bring-Your-Own-Template (BYOT) fallback, Sample-to-Schema JSON Schema inference, and Ajv validation (`DISABLED`, `WARN`, `STRICT`).
 - **Inbound Webhook Gateway & Buffering:** Constant-time `rawBody` HMAC verification (`Stripe`, `Shopify`, `GitHub`, `Custom HMAC`), ingress/egress rate shaping, and `Pause` / `Resume` buffering during downstream deployments or migrations.
-- **High-Throughput Operations:** Backpressure-driven RFC 4180 streaming CSV bulk ingestion (`POST /v1/events/bulk`), zero-`OFFSET` keyset cursor pagination, plan-aware Redis ZSET sliding-window rate limiting, 60s Cache-Aside analytics (`PERCENTILE_CONT(0.95)`), and daily plan-aware retention cleanup.
+- **High-Throughput Operations:** Backpressure-driven RFC 4180 streaming CSV bulk ingestion (`POST /v1/events/bulk`), zero-`OFFSET` keyset cursor pagination, plan-aware Redis ZSET sliding-window rate limiting, 60s Cache-Aside analytics (`PERCENTILE_CONT(0.95)`), monthly Redis delivery quotas (`BILLING_MODE=cloud`), and daily plan-aware retention cleanup.
 - **Typed SDK & OpenAPI Docs:** Zero-dependency `@kestrelmq/sdk` TypeScript client with RFC 9457 `KestrelApiError` parsing and interactive Swagger UI at `/docs`.
 - **MCP Server for AI Agents:** Official `@nestjs/mcp` Streamable HTTP server at `/mcp`. It exposes six tenant-isolated tools and two discovery resources to Claude Code, Cursor, and other MCP clients, authenticated with workspace API keys.
 
@@ -309,6 +310,13 @@ Both processes validate their environment with Zod at boot (`src/config/env.vali
 | `RATE_LIMIT_PRO_MAX` | positive integer | `3000` | No | Requests per window for `PRO` workspaces. |
 | `BILLING_MODE` | `self-hosted` \| `cloud` | `self-hosted` | No | `self-hosted` lets `OWNER`/`ADMIN` change a workspace plan via `PATCH /v1/workspaces/:id`. `cloud` rejects direct plan changes with `403` (plans are owned by billing). |
 | `BACKOFF_SCALE_FACTOR` | positive number | `1` | No | Multiplier applied to the retry schedule (`10s -> 1m -> 5m -> 30m -> 2h`). Keep `1` in production; tests use small values to compress retries. |
+| `CORS_ORIGINS` | comma-separated origins | `http://localhost:3001` | No | Allowed browser origins for CORS and for the CSRF origin check on cookie-authenticated mutating requests. |
+| `COOKIE_DOMAIN` | string | unset | No | Domain of the `kmq_access` / `kmq_refresh` cookies. Unset binds them to the API host. |
+| `COOKIE_SAMESITE` | `none` \| `lax` \| `strict` | `none` in production, `lax` otherwise | No | `SameSite` attribute of the session cookies. `none` is rejected unless `NODE_ENV=production`. |
+| `ALLOW_PRIVATE_WEBHOOK_TARGETS` | boolean | `false` | No | Dev/test only: skips the SSRF address block-list so webhooks can target `localhost` and private ranges (DNS pinning stays on). Boot fails if it is `true` with `NODE_ENV=production`. |
+| `WORKER_SHUTDOWN_TIMEOUT_MS` | positive integer | `25000` | No | Maximum time the worker drains in-flight jobs after `SIGTERM`/`SIGINT` before forcing shutdown. |
+| `RESEND_API_KEY` | string | unset | No | Resend API key for quota alert emails. Without it a no-op mail provider logs the intent. |
+| `MAIL_FROM` | string | unset | Only with `RESEND_API_KEY` | Sender address for quota alert emails, e.g. `KestrelMQ <notifications@example.com>`. Boot fails if `RESEND_API_KEY` is set without it. |
 
 `docker-compose.yml` additionally reads these from `.env` to provision the bundled containers:
 
@@ -326,16 +334,25 @@ Every workspace has a `plan` (`workspaces.plan`, default `FREE`). The plan selec
 
 | Plan | API quota (default) | Monthly deliveries | `delivery_attempts` retention |
 | :--- | :--- | :--- | :--- |
-| `FREE` | `60` requests / `60s` sliding window | `10,000` | `7d` |
-| `PRO` | `3000` requests / `60s` sliding window | `500,000` | `30d` |
+| `FREE` | `60` requests / `60s` sliding window | `10,000` (hard cap in `cloud` mode) | `7d` |
+| `PRO` | `3000` requests / `60s` sliding window | `500,000` (soft cap in `cloud` mode) | `30d` |
 
-Legacy `ENTERPRISE` workspaces are migrated to `PRO` (migration `20261130120000_remove_enterprise_plan`). The monthly delivery allowance is reported in the workspace entitlement contract but is not enforced yet.
+Legacy `ENTERPRISE` workspaces are migrated to `PRO` (migration `20261130120000_remove_enterprise_plan`).
+
+**Monthly delivery quota.** Deliveries are counted per workspace and UTC calendar month in an atomic Redis Lua script (`INCRBY` + `EXPIRE NX`, rolled back with `DECRBY` on rejection) under `kmq:quota:deliveries:{workspaceId}:{YYYY-MM}` (counter TTL 40 days). One unit is reserved per matched routing rule on `POST /v1/events`, per delivery on `POST /v1/events/bulk`, and one per inbound webhook. Enforcement depends on `BILLING_MODE`:
+
+| `BILLING_MODE` | `FREE` (`10,000`/mo) | `PRO` (`500,000`/mo) |
+| :--- | :--- | :--- |
+| `self-hosted` (default) | Counted only, never blocked. | Counted only, never blocked. |
+| `cloud` | **Hard cap.** The request that would cross the limit is rejected with `429` and its increment is rolled back. | **Soft cap.** Never blocked; usage above the limit is tracked as `overageDelta` and reported to the billing meter. |
+
+A hard-cap `429` is an RFC 9457 problem response carrying `X-Quota-Limit`, `X-Quota-Remaining: 0`, `X-Quota-Reset` (epoch seconds of the next UTC month) and `Retry-After`. A bulk upload that would cross the cap is rejected at that batch; batches committed earlier stay imported. If the database write fails after a reservation, the units are released. Quota alerts (`80%` and `100%` of the limit, once per workspace and month) are queued and mailed by the worker through Resend when `RESEND_API_KEY` and `MAIL_FROM` are set; otherwise a no-op provider only logs the intent. `GET /v1/workspaces/:id` embeds the live usage (`period`, `count`, `limit`, `remaining`, `quotaState`, `overageCount`).
 
 **Workspace entitlements.** `GET /v1/workspaces/:id` (any member) and `PATCH /v1/workspaces/:id` (`OWNER`, `ADMIN`; body `{ name?, plan?: 'FREE' | 'PRO' }`) return `id`, `name`, `slug`, `plan`, `rateLimitPerMinute`, `monthlyDeliveries`, `retentionDays`, `billingMode`, and `canSelfManagePlan`. `rateLimitPerMinute` is the effective quota for the plan (`RATE_LIMIT_<PLAN>_MAX` normalised to `RATE_LIMIT_WINDOW_MS`). A plan change drops the cached plan, so the new quota applies on the next request.
 
 **Where the quota applies.** The guard counts requests per workspace (not per client IP) in a Redis ZSET (`ratelimit:workspace:<workspaceId>`) on API-key authenticated traffic: `POST /v1/events`, `POST /v1/events/bulk` (one upload counts as one request), and every request to `/mcp`. Management, delivery, and analytics routes are not quota-limited. Rejected requests are not added to the window. Public inbound webhooks (`POST /v1/inbound/:sourceSlug`) use a separate per-source limit of `maxRatePerSec` requests per second (default `10`, max `10000`), set when the inbound source is created.
 
-**Retention.** On startup the worker registers a BullMQ job scheduler on the `maintenance` queue that runs `cleanup-delivery-attempts` daily at `03:00` (cron `0 3 * * *`, evaluated in the worker's time zone; UTC in the default container image). For each plan it deletes `delivery_attempts` rows older than the retention period in batches of `1,000` rows, up to `100` batches per plan per run. Rows in `events` and `deliveries` are not purged. Retention periods are compile-time constants (`RETENTION_DAYS_BY_PLAN` in `src/modules/worker/retention.processor.ts`), not environment variables.
+**Retention.** On startup the worker registers a BullMQ job scheduler on the `maintenance` queue that runs `cleanup-delivery-attempts` daily at `03:00` (cron `0 3 * * *`, evaluated in the worker's time zone; UTC in the default container image). Per plan (`FREE`: `7` days, `PRO`: `30` days) it deletes `delivery_attempts` older than the retention period, then the terminal (`DELIVERED`, `FAILED`, `CANCELED`) `deliveries` past the same cutoff, in batches of `1,000` rows, up to `100` batches per plan per run. Non-terminal deliveries and `events` rows are not purged. Retention periods are compile-time constants (`RETENTION_DAYS_BY_PLAN` in `src/modules/worker/retention.processor.ts`), not environment variables.
 
 **Self-hosted overrides.** With `BILLING_MODE=self-hosted` (default), operators choose one of two approaches:
 
@@ -385,6 +402,40 @@ Retry-After: 17
 ```
 
 Inbound sources answer `429` with `Retry-After` in the same format (`detail`: `Inbound webhook rate limit exceeded`). Whether the sender retries depends on the provider (Stripe and Shopify retry failed deliveries automatically; GitHub requires a manual redelivery). The SDK exposes the header as `KestrelApiError.retryAfterSec`.
+
+---
+
+## Reliability & Security Guarantees
+
+### At-Least-Once Delivery
+
+1. **Persist, then enqueue.** `POST /v1/events` writes the event and its `PENDING` deliveries in one PostgreSQL transaction, then enqueues one BullMQ job per delivery (`jobId` = delivery ID). The API never calls a destination itself; the worker does.
+2. **Retry with jittered backoff.** Up to `5` attempts on `10s -> 1m -> 5m -> 30m -> 2h` with ±10% jitter. `429`, `5xx`, timeouts and network errors retry; other `4xx` responses are fatal.
+3. **Dead Letter Queue.** Deliveries that exhaust their attempts or fail fatally are also enqueued on `deliveries-dlq` for inspection and can be re-run with `POST /v1/deliveries/:id/replay`.
+4. **Crash recovery.** If a worker dies mid-job, BullMQ marks the job stalled and another worker picks it up.
+5. **Outbox Sweeper.** The event and its `PENDING` deliveries are committed before the jobs are enqueued, so a crash or Redis outage in between could leave a row without a job. A repeatable job (`outbox-sweeper-cron`, every `60s`, on the `outbox-sweeper` queue) scans for `PENDING` deliveries older than `30s` (oldest first, at most `200` per tick) and re-enqueues them with `jobId = delivery.id`, so BullMQ ignores any delivery that already has a job. Rows in `SCHEDULED` or `PAUSED` status are not swept.
+
+**Consumer-side idempotency.** Delivery is at-least-once, so a receiver can see the same delivery more than once (retries, stalled-job recovery, sweeper re-enqueues, replays). Every webhook request carries stable IDs next to the signature:
+
+| Header | Value |
+| :--- | :--- |
+| `X-KestrelMQ-Delivery-Id` | `delivery.id`. Identical on every retry of the same delivery. |
+| `X-KestrelMQ-Event-Id` | `event.id`. Shared by all deliveries fanned out from one event. |
+| `X-KestrelMQ-Timestamp` / `X-KestrelMQ-Signature` | Signing timestamp and `v1=<hmac-sha256>`. |
+
+Deduplicate on `X-KestrelMQ-Delivery-Id` (store it for at least the retry window, about 3 hours) and verify the signature before trusting a request. A manual `POST /v1/deliveries/:id/replay` starts a fresh attempt budget under the same delivery ID. Producers can also send an `Idempotency-Key` on `POST /v1/events` to avoid duplicate events (24h Redis lock plus a unique `(workspace_id, idempotency_key)` index).
+
+### Outbound Security
+
+- **SSRF protection with DNS pinning.** Before every webhook delivery the worker resolves the hostname, rejects loopback, private, link-local and cloud-metadata addresses, and then connects to the validated IP only (custom socket `lookup`). A DNS rebinding answer between check and connect cannot redirect the request. For local testing set `ALLOW_PRIVATE_WEBHOOK_TARGETS=true`; the address block-list is then skipped, and boot fails if it is set with `NODE_ENV=production`. Inbound source `targetUrl` values are checked at delivery time.
+- **Credentials at rest.** Integration credentials and inbound signing secrets are encrypted with AES-256-GCM using `ENCRYPTION_MASTER_KEY` and decrypted only inside the worker.
+- **Signed requests.** Every webhook carries `X-KestrelMQ-Timestamp` and `X-KestrelMQ-Signature` (`v1=<HMAC-SHA256 of "{timestamp}.{body}">`, keyed with the workspace signing secret). See [Verifying Outbound Webhook Signatures](#verifying-outbound-webhook-signatures-x-kestrelmq-signature).
+
+### Operational Resilience
+
+- **Graceful shutdown.** `SIGTERM`/`SIGINT` drains in-flight deliveries for up to `WORKER_SHUTDOWN_TIMEOUT_MS` (see [Horizontal Scaling](#horizontal-scaling--zero-downtime-deploys)).
+- **Retention.** A daily `RetentionProcessor` job purges old `delivery_attempts` and terminal `deliveries` (`7` days on `FREE`, `30` days on `PRO`; see [Workspace Plan Quotas](#workspace-plan-quotas--self-hosted-overrides)).
+- **Quotas.** Monthly delivery quotas are enforced atomically in Redis when `BILLING_MODE=cloud`.
 
 ---
 
@@ -493,13 +544,13 @@ docker compose --profile full up -d --scale worker=3
 
 > `api` and `worker` have no fixed `container_name`, so Compose names replicas `<project>-worker-1`, `<project>-worker-2`, and so on. Use service names in commands (`docker compose logs -f worker`, `docker compose exec api sh`). Scaling `api` on one host additionally requires dropping its fixed `ports` mapping (`${PORT}:3000` can bind only once) and routing through the proxy or a load balancer.
 
-**Graceful worker shutdown.** On `SIGTERM`/`SIGINT` the worker stops taking new jobs, waits for in-flight deliveries to finish, closes its connections, and exits `0`. A single webhook attempt is bounded by a 10s timeout, but Docker sends `SIGKILL` after 10s by default, so give workers more headroom:
+**Graceful worker shutdown.** On `SIGTERM`/`SIGINT` the worker stops taking new jobs, waits for in-flight deliveries to finish, closes queues, database and Redis in order, and exits `0`. If the drain exceeds `WORKER_SHUTDOWN_TIMEOUT_MS` (default `25000`) it force-closes and exits `1`. A single webhook attempt is bounded by a 10s timeout, but Docker sends `SIGKILL` after 10s by default, so keep `stop_grace_period` above `WORKER_SHUTDOWN_TIMEOUT_MS`:
 
 ```yaml
 # docker-compose.override.yml
 services:
   worker:
-    stop_grace_period: 30s
+    stop_grace_period: 35s
 ```
 
 If a worker is killed mid-job anyway, BullMQ marks the job stalled and another worker picks it up. Delivery is at-least-once, so receivers should deduplicate.
@@ -667,7 +718,7 @@ try {
 
 ### Verifying Outbound Webhook Signatures (`X-KestrelMQ-Signature`)
 
-Outbound webhooks attach `X-KestrelMQ-Timestamp` (Unix seconds) and `X-KestrelMQ-Signature` (`v1=<hex>`):
+Outbound webhooks attach `X-KestrelMQ-Timestamp` (Unix seconds), `X-KestrelMQ-Signature` (`v1=<hex>`), `X-KestrelMQ-Delivery-Id` and `X-KestrelMQ-Event-Id`:
 
 ```ts
 import { createHmac, timingSafeEqual } from 'node:crypto';

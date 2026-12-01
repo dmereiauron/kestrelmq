@@ -9,6 +9,7 @@ import {
   DELIVERIES_QUEUE,
   KESTREL_BACKOFF_TYPE,
   MAINTENANCE_QUEUE,
+  OUTBOX_SWEEPER_QUEUE,
   QUOTA_ALERTS_QUEUE,
 } from './queue.constants.js';
 
@@ -71,6 +72,14 @@ export function buildBullConnectionOptions(redisUrl: string): ConnectionOptions 
           backoff: { type: 'exponential', delay: 10_000 },
           removeOnComplete: { count: 100 },
           removeOnFail: { count: 100 },
+        },
+      },
+      {
+        name: OUTBOX_SWEEPER_QUEUE,
+        defaultJobOptions: {
+          attempts: 1,
+          removeOnComplete: { count: 10 },
+          removeOnFail: { count: 50 },
         },
       },
       {

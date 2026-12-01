@@ -14,6 +14,7 @@ import { RulesModule } from '../rules/rules.module.js';
 import { TemplatesModule } from '../templates/templates.module.js';
 import { QuotaAlertProcessor } from './quota-alert.processor.js';
 import { DeliveryProcessor } from './delivery.processor.js';
+import { OutboxSweeperProcessor } from './outbox-sweeper.processor.js';
 import { RetentionProcessor } from './retention.processor.js';
 
 @Module({
@@ -37,7 +38,7 @@ import { RetentionProcessor } from './retention.processor.js';
     TemplatesModule,
     RulesModule,
   ],
-  providers: [DeliveryProcessor, RetentionProcessor, QuotaAlertProcessor],
-  exports: [DeliveryProcessor, RetentionProcessor, QuotaAlertProcessor],
+  providers: [DeliveryProcessor, RetentionProcessor, QuotaAlertProcessor, OutboxSweeperProcessor],
+  exports: [DeliveryProcessor, RetentionProcessor, QuotaAlertProcessor, OutboxSweeperProcessor],
 })
 export class WorkerModule {}
