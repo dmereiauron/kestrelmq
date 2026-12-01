@@ -1289,6 +1289,19 @@ describe('KestrelMQ End-to-End Integration Suite (Testcontainers)', () => {
     expect(await postEvent(deletable.apiKey)).toBe(401);
     expect(await postMcp(deletable.apiKey)).toBe(401);
 
+    // member listing exposes real membership UUIDs
+    const listed = await httpJson<ReadonlyArray<{ readonly id: string; readonly userId: string; readonly role: string; readonly email: string }>>(
+      env.apiBaseUrl,
+      `/v1/workspaces/${wsId}/members`,
+      { method: 'GET', token: accessToken },
+    );
+    expect(listed.status).toBe(200);
+    const listedOwner = listed.body.find((m) => m.role === 'OWNER');
+    expect(listedOwner?.id).toMatch(/^[0-9a-f-]{36}$/);
+    expect((await env.prisma.workspaceMember.findUniqueOrThrow({ where: { id: listedOwner!.id } })).userId).toBe(listedOwner!.userId);
+    const unauth = await httpJson(env.apiBaseUrl, `/v1/workspaces/${wsId}/members`, { method: 'GET' });
+    expect(unauth.status).toBe(401);
+
     // sole OWNER guard
     const ownerMember = await env.prisma.workspaceMember.findFirstOrThrow({
       where: { workspaceId: wsId, role: 'OWNER' },

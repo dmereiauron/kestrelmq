@@ -118,6 +118,18 @@ export class WorkspacesController {
     return this.#workspacesService.updateWorkspace(workspaceId, dto);
   }
 
+  @Get(':id/members')
+  @UseGuards(RolesGuard)
+  @Roles(WorkspaceRole.OWNER, WorkspaceRole.ADMIN, WorkspaceRole.VIEWER)
+  @ApiOperation({ summary: 'List workspace members (membership id, user profile and role)' })
+  @ApiOkResponse({ description: 'Array of members: id, workspaceId, userId, email, fullName, role, createdAt' })
+  @ApiResponse({ status: 403, description: 'Forbidden (not a member of the workspace)', type: ProblemDetailsDto })
+  async listMembers(
+    @Param('id', ParseUUIDPipe) workspaceId: string,
+  ): Promise<WorkspaceMemberResponse[]> {
+    return this.#workspacesService.listMembers(workspaceId);
+  }
+
   @Post(':id/members')
   @UseGuards(RolesGuard)
   @Roles(WorkspaceRole.OWNER, WorkspaceRole.ADMIN)
