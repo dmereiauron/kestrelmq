@@ -263,7 +263,10 @@ Consecutive terminal, `5xx` and timeout/network delivery failures per outbound i
 | `GET` | `/v1/workspaces/:id` | Access JWT (`OWNER, ADMIN, VIEWER`) | Get workspace with plan entitlements (`rateLimitPerMinute`, `monthlyDeliveries`, `retentionDays`, `billingMode`, `canSelfManagePlan`) plus live quota state (`quotaState`, `overageCount`, `monthlyDeliveriesUsed` from `DeliveryQuotaService`; `monthlyDeliveries` stays the plan limit) | `200, 403, 404` |
 | `PATCH` | `/v1/workspaces/:id` | Access JWT (`OWNER, ADMIN`) | Update `name` / `plan` (`FREE`, `PRO`); returns workspace with recalculated entitlements. Plan changes rejected when `BILLING_MODE=cloud` | `200, 400, 403, 404` |
 | `POST` | `/v1/workspaces/:id/members` | Access JWT (`OWNER, ADMIN`) | Add member to workspace | `201, 403, 404, 409` |
+| `PATCH` | `/v1/workspaces/:id/members/:memberId` | Access JWT (`OWNER, ADMIN`) | Change member role; only `OWNER` may change/grant `OWNER`; demoting the sole `OWNER` is rejected (`403`, code `SOLE_OWNER_DEMOTION_FORBIDDEN`) | `200, 400, 403, 404` |
 | `POST` | `/v1/workspaces/:id/api-keys` | Access JWT (`OWNER, ADMIN`) | Generate new API key `kmq_live_...` | `201, 403` |
+| `POST` | `/v1/workspaces/:id/api-keys/:keyId/revoke` | Access JWT (`OWNER, ADMIN`) | Revoke API key; purges `apikey:{sha256}` cache so the key is rejected immediately | `204, 403, 404` |
+| `DELETE` | `/v1/workspaces/:id/api-keys/:keyId` | Access JWT (`OWNER, ADMIN`) | Delete API key; purges the auth cache entry | `204, 403, 404` |
 | `POST` | `/v1/workspaces/:id/rotate-secret` | Access JWT (`OWNER, ADMIN`) | Rotate workspace outbound `webhook_signing_secret`; optional body `{ gracePeriodHours }` (default `SECRET_ROTATION_GRACE_HOURS`=24, `0` = no grace). Response includes `previousSigningSecretExpiresAt` | `200, 400, 403, 404` |
 | `POST` | `/v1/integrations` | Access JWT (`OWNER, ADMIN`) | Create provider integration | `201, 400` |
 | `GET` | `/v1/integrations` | Access JWT (`OWNER, ADMIN, VIEWER`) | List workspace integrations | `200` |

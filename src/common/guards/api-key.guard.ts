@@ -13,6 +13,11 @@ import type {
 import { PrismaService } from '../prisma/prisma.service.js';
 import { RedisService } from '../redis/redis.service.js';
 
+/** Redis cache key for an authenticated API key (shared with the revoke/delete purge path). */
+export function apiKeyCacheKey(keyHash: string): string {
+  return `apikey:${keyHash}`;
+}
+
 const BEARER_PATTERN = /^Bearer\s+(\S+)$/i;
 
 function parseCachedApiKey(raw: string): AuthenticatedApiKey | null {
@@ -74,7 +79,7 @@ export class ApiKeyGuard implements CanActivate {
     }
 
     const keyHash = this.#cryptoService.hashSha256(rawKey);
-    const cacheKey = `apikey:${keyHash}`;
+    const cacheKey = apiKeyCacheKey(keyHash);
 
     const cachedRaw = await this.#redisService.get(cacheKey);
     if (cachedRaw !== null) {

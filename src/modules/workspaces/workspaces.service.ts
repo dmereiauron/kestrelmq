@@ -25,7 +25,9 @@ import {
   type WorkspaceQuotaUsage,
 } from '../billing/delivery-quota.service.js';
 import { FreeWorkspaceLimitReachedException } from './free-workspace-limit.exception.js';
+import { SoleOwnerDemotionForbiddenException } from './sole-owner-demotion.exception.js';
 import type { AddWorkspaceMemberDto } from './dto/add-workspace-member.dto.js';
+import type { UpdateWorkspaceMemberDto } from './dto/update-workspace-member.dto.js';
 import type { CreateApiKeyDto } from './dto/create-api-key.dto.js';
 import type { CreateWorkspaceDto } from './dto/create-workspace.dto.js';
 import type { RotateSecretDto } from './dto/rotate-secret.dto.js';
@@ -347,6 +349,54 @@ export class WorkspacesService {
       }
       throw error;
     }
+  }
+
+  async updateMemberRole(
+    workspaceId: string,
+    memberId: string,
+    callerRole: WorkspaceRole,
+    dto: UpdateWorkspaceMemberDto,
+  ): Promise<WorkspaceMemberResponse> {
+    return this.#prismaService.$transaction(async (tx) => {
+      const member = await tx.workspaceMember.findFirst({
+        where: { id: memberId, workspaceId },
+        include: { user: { select: { email: true, fullName: true } } },
+      });
+      if (!member) {
+        throw new NotFoundException('Workspace member not found');
+      }
+
+      const touchesOwner = member.role === WorkspaceRole.OWNER || dto.role === WorkspaceRole.OWNER;
+      if (callerRole !== WorkspaceRole.OWNER && touchesOwner) {
+        throw new ForbiddenException('Only workspace owners can assign or change the OWNER role');
+      }
+
+      if (member.role === WorkspaceRole.OWNER && dto.role !== WorkspaceRole.OWNER) {
+        // Row-lock every OWNER membership so concurrent demotions serialize and the count is race-free.
+        const owners = await tx.$queryRaw<Array<{ id: string }>>`
+          SELECT id FROM workspace_members
+          WHERE workspace_id = ${workspaceId}::uuid AND role::text = 'OWNER'
+          FOR UPDATE`;
+        if (owners.length <= 1) {
+          throw new SoleOwnerDemotionForbiddenException();
+        }
+      }
+
+      const updated = await tx.workspaceMember.update({
+        where: { id: member.id },
+        data: { role: dto.role },
+      });
+
+      return {
+        id: updated.id,
+        workspaceId: updated.workspaceId,
+        userId: updated.userId,
+        email: member.user.email,
+        fullName: member.user.fullName,
+        role: updated.role,
+        createdAt: updated.createdAt,
+      };
+    });
   }
 
   async createApiKey(
