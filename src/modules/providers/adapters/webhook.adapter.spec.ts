@@ -68,6 +68,8 @@ describe('WebhookAdapter', () => {
         headers: {
           'X-Custom-Source': 'checkout',
           'x-kestrelmq-signature': 'v1=spoofed',
+          'x-kestrelmq-delivery-id': 'spoofed-delivery',
+          'x-kestrelmq-event-id': 'spoofed-event',
           'content-type': 'text/plain',
         },
       },
@@ -75,6 +77,8 @@ describe('WebhookAdapter', () => {
       metadata: {
         workspaceSigningSecret,
         timestampSec: fixedTimestamp,
+        deliveryId: 'delivery-123',
+        eventId: 'event-456',
       },
     });
 
@@ -102,6 +106,10 @@ describe('WebhookAdapter', () => {
     expect(headers['X-KestrelMQ-Timestamp']).toBe(String(fixedTimestamp));
     expect(headers['X-KestrelMQ-Signature']).toMatch(/^v1=[0-9a-f]{64}$/);
     expect(headers['x-kestrelmq-signature']).toBeUndefined();
+    expect(headers['X-KestrelMQ-Delivery-Id']).toBe('delivery-123');
+    expect(headers['X-KestrelMQ-Event-Id']).toBe('event-456');
+    expect(headers['x-kestrelmq-delivery-id']).toBeUndefined();
+    expect(headers['x-kestrelmq-event-id']).toBeUndefined();
 
     const verified = cryptoService.verifyWebhookSignature(
       jsonBody,

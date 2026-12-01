@@ -33,6 +33,8 @@ const RESERVED_HEADER_NAMES: ReadonlySet<string> = new Set([
   'user-agent',
   'x-kestrelmq-timestamp',
   'x-kestrelmq-signature',
+  'x-kestrelmq-delivery-id',
+  'x-kestrelmq-event-id',
 ]);
 
 function isValidHttpUrl(candidate: string): boolean {
@@ -102,6 +104,12 @@ export class WebhookAdapter extends NotificationProvider {
     headers['User-Agent'] = 'KestrelMQ-Webhook/1.0';
     headers['X-KestrelMQ-Timestamp'] = String(timestamp);
     headers['X-KestrelMQ-Signature'] = signature;
+    if (request.metadata?.deliveryId) {
+      headers['X-KestrelMQ-Delivery-Id'] = request.metadata.deliveryId;
+    }
+    if (request.metadata?.eventId) {
+      headers['X-KestrelMQ-Event-Id'] = request.metadata.eventId;
+    }
 
     const startedAt = performance.now();
 
