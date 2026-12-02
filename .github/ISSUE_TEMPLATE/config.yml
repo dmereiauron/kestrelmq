@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/dmereiauron/kestrelmq/security/advisories/new
+    about: Report vulnerabilities privately. Do not open a public issue.
+  - name: Self-hosting guide
+    url: https://github.com/dmereiauron/kestrelmq/blob/main/docs/SELF_HOSTING.md
+    about: Setup, configuration, HTTPS and upgrades.
