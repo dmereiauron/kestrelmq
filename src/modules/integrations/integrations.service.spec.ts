@@ -64,8 +64,8 @@ describe('IntegrationsService & IntegrationsController', () => {
       ssrfGuard,
       {} as unknown as PinnedHttpClient,
     );
-    telegramAdapter = new TelegramAdapter();
-    mailgunAdapter = new MailgunAdapter();
+    telegramAdapter = new TelegramAdapter(ssrfGuard, {} as unknown as PinnedHttpClient);
+    mailgunAdapter = new MailgunAdapter(ssrfGuard, {} as unknown as PinnedHttpClient);
     providerFactory = new ProviderFactory([webhookAdapter, telegramAdapter, mailgunAdapter]);
 
     integrationCreateMock = vi.fn();
@@ -351,6 +351,32 @@ describe('IntegrationsService & IntegrationsController', () => {
         credentials: { url: 'http://evil.example/hook' },
       }),
     ).rejects.toBeInstanceOf(UnprocessableEntityException);
+    expect(integrationUpdateMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [IntegrationProvider.TELEGRAM_BOT, IntegrationChannel.TELEGRAM, { botToken: 't' }],
+    [
+      IntegrationProvider.MAILGUN,
+      IntegrationChannel.EMAIL,
+      { apiKey: 'k', domain: 'mg.example.com', from: 'a@example.com' },
+    ],
+  ])('rejects blocked %s baseUrl with 422 on create and update', async (provider, channel, creds) => {
+    ssrfResolveMock.mockRejectedValue(
+      new SsrfViolationError('BLOCKED_ADDRESS', 'resolves to a blocked address'),
+    );
+    const credentials = { ...creds, baseUrl: 'http://169.254.169.254' };
+
+    await expect(
+      service.createIntegration(randomUUID(), { name: 'x', channel, provider, credentials }),
+    ).rejects.toBeInstanceOf(UnprocessableEntityException);
+
+    const id = randomUUID();
+    integrationFindFirstMock.mockResolvedValueOnce({ id, provider });
+    await expect(
+      service.updateIntegration(randomUUID(), id, { credentials }),
+    ).rejects.toBeInstanceOf(UnprocessableEntityException);
+    expect(integrationCreateMock).not.toHaveBeenCalled();
     expect(integrationUpdateMock).not.toHaveBeenCalled();
   });
 

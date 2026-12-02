@@ -93,19 +93,27 @@ export class IntegrationsService {
     this.#circuitBreaker = circuitBreaker;
   }
 
-  /** Rejects webhook targets that resolve to private/loopback/metadata ranges with `422`. */
-  async #assertSafeWebhookTarget(
+  /** Rejects webhook URLs and provider `baseUrl` overrides that that resolve to private/loopback/metadata ranges with `422`. */
+  async #assertSafeTarget(
     provider: IntegrationProvider,
     credentials: ProviderCredentials,
   ): Promise<void> {
-    if (provider !== IntegrationProviderValue.CUSTOM_WEBHOOK || !('url' in credentials)) {
+    const isWebhook = provider === IntegrationProviderValue.CUSTOM_WEBHOOK;
+    const target = isWebhook
+      ? 'url' in credentials
+        ? credentials.url
+        : undefined
+      : 'baseUrl' in credentials
+        ? credentials.baseUrl
+        : undefined;
+    if (target === undefined) {
       return;
     }
     try {
-      await this.#ssrfGuard.resolveAndValidate(String(credentials.url));
+      await this.#ssrfGuard.resolveAndValidate(String(target));
     } catch (error: unknown) {
       if (error instanceof SsrfViolationError || error instanceof SsrfResolutionError) {
-        throw new UnprocessableEntityException(`Webhook URL rejected: ${error.message}`);
+        throw new UnprocessableEntityException(`${isWebhook ? 'Webhook URL' : 'Provider baseUrl'} rejected: ${error.message}`);
       }
       throw error;
     }
@@ -137,7 +145,7 @@ export class IntegrationsService {
       throw error;
     }
 
-    await this.#assertSafeWebhookTarget(dto.provider, validatedCredentials);
+    await this.#assertSafeTarget(dto.provider, validatedCredentials);
 
     const { ciphertext, iv, authTag } = this.#cryptoService.encryptDetached(
       JSON.stringify(validatedCredentials),
@@ -210,7 +218,7 @@ export class IntegrationsService {
         throw error;
       }
 
-      await this.#assertSafeWebhookTarget(existing.provider, validatedCredentials);
+      await this.#assertSafeTarget(existing.provider, validatedCredentials);
 
       const { ciphertext, iv, authTag } = this.#cryptoService.encryptDetached(
         JSON.stringify(validatedCredentials),
