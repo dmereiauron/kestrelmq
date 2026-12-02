@@ -14,10 +14,12 @@ import {
 import { ApiExcludeController } from '@nestjs/swagger';
 import { CreateInternalSessionDto } from './dto/create-internal-session.dto.js';
 import { CreateInternalWorkspaceDto } from './dto/create-internal-workspace.dto.js';
+import { UpdateWorkspacePlanDto } from './dto/update-workspace-plan.dto.js';
 import { UpdateWorkspaceStatusDto } from './dto/update-workspace-status.dto.js';
 import {
   type InternalWorkspaceCreatedResponse,
   type InternalWorkspaceMetricsResponse,
+  type InternalWorkspacePlanResponse,
   type InternalWorkspaceSessionResponse,
   type InternalWorkspaceStatusResponse,
   InternalAdminService,
@@ -61,6 +63,14 @@ export class InternalAdminController {
     @Body() dto: UpdateWorkspaceStatusDto,
   ): Promise<InternalWorkspaceStatusResponse> {
     return this.#internalAdminService.updateStatus(workspaceId, dto);
+  }
+
+  @Patch(':id/plan')
+  async updatePlan(
+    @Param('id', ParseUUIDPipe) workspaceId: string,
+    @Body() dto: UpdateWorkspacePlanDto,
+  ): Promise<InternalWorkspacePlanResponse> {
+    return this.#internalAdminService.updatePlan(workspaceId, dto);
   }
 
   @Get(':id/metrics')

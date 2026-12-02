@@ -1,7 +1,6 @@
 import { InjectQueue } from '@nestjs/bullmq';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import type { Queue } from 'bullmq';
-import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import {
   DELIVERIES_QUEUE,
@@ -324,6 +323,10 @@ export class DeliveriesService {
       throw new NotFoundException('Delivery not found');
     }
 
+    if (existing.status === DeliveryStatus.PROCESSING) {
+      throw new BadRequestException('Cannot replay a delivery while it is being sent');
+    }
+
     await this.#removeJobByIdSafely(existing.id);
 
     const updated = await this.#prismaService.delivery.update({
@@ -347,7 +350,7 @@ export class DeliveriesService {
       existing.event.direction === EventDirection.INBOUND
         ? DELIVERY_JOB_NAMES.DELIVER_INBOUND
         : DELIVERY_JOB_NAMES.DELIVER_OUTBOUND;
-    const replayJobId = `${existing.id}-replay-${randomUUID()}`;
+    const replayJobId = existing.id;
     const totalAttemptsBudget = updated.attemptCount + updated.maxAttempts;
 
     await this.#deliveriesQueue.add(

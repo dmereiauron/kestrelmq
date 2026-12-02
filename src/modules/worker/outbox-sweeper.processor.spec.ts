@@ -18,15 +18,17 @@ const NOW_MS = Date.parse('2026-12-01T12:00:00.000Z');
 function createHarness(rows: unknown[] = []) {
   const findMany = vi.fn().mockResolvedValue(rows);
   const addBulk = vi.fn().mockResolvedValue([]);
+  const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+  const getJob = vi.fn().mockResolvedValue(undefined);
   const upsertJobScheduler = vi.fn().mockResolvedValue({});
   const processor = new OutboxSweeperProcessor(
-    { delivery: { findMany } } as unknown as PrismaService,
+    { delivery: { findMany, updateMany } } as unknown as PrismaService,
     { upsertJobScheduler } as unknown as Queue,
-    { addBulk } as unknown as Queue,
+    { addBulk, getJob } as unknown as Queue,
   );
   const run = (data: Record<string, unknown> = { nowMs: NOW_MS }) =>
     processor.process({ data } as unknown as Job);
-  return { processor, findMany, addBulk, upsertJobScheduler, run };
+  return { processor, findMany, addBulk, updateMany, getJob, upsertJobScheduler, run };
 }
 
 describe('OutboxSweeperProcessor', () => {
@@ -41,17 +43,24 @@ describe('OutboxSweeperProcessor', () => {
     expect(OUTBOX_SWEEPER_SCHEDULER_ID).toBe('outbox-sweeper-cron');
   });
 
-  it('queries PENDING deliveries older than 30s, oldest first, bounded to 200', async () => {
+  it('queries stranded rows of every recoverable status, least recently touched first, bounded to 200', async () => {
     const { findMany, run } = createHarness();
     await run();
     const args = findMany.mock.calls[0]?.[0] as {
-      where: { status: string; createdAt: { lt: Date } };
+      where: { updatedAt: { lt: Date }; OR: { status: string }[] };
       orderBy: unknown;
       take: number;
     };
-    expect(args.where.status).toBe(DeliveryStatus.PENDING);
-    expect(args.where.createdAt.lt.getTime()).toBe(NOW_MS - 30_000);
-    expect(args.orderBy).toEqual({ createdAt: 'asc' });
+    expect(args.where.updatedAt.lt.getTime()).toBe(NOW_MS - 30_000);
+    expect(new Set(args.where.OR.map((c) => c.status))).toEqual(
+      new Set([
+        DeliveryStatus.PENDING,
+        DeliveryStatus.RETRYING,
+        DeliveryStatus.SCHEDULED,
+        DeliveryStatus.PROCESSING,
+      ]),
+    );
+    expect(args.orderBy).toEqual({ updatedAt: 'asc' });
     expect(args.take).toBe(OUTBOX_SWEEP_BATCH_SIZE);
     expect(OUTBOX_SWEEP_BATCH_SIZE).toBe(200);
   });
@@ -69,6 +78,7 @@ describe('OutboxSweeperProcessor', () => {
         workspaceId: 'w-1',
         eventId: 'e-1',
         maxAttempts: 5,
+        attemptCount: 0,
         event: { direction: EventDirection.OUTBOUND },
       },
       {
@@ -76,6 +86,7 @@ describe('OutboxSweeperProcessor', () => {
         workspaceId: 'w-1',
         eventId: 'e-2',
         maxAttempts: 3,
+        attemptCount: 0,
         event: { direction: EventDirection.INBOUND },
       },
     ]);
@@ -102,6 +113,7 @@ describe('OutboxSweeperProcessor', () => {
       workspaceId: 'w-1',
       eventId: 'e-1',
       maxAttempts: 5,
+        attemptCount: 0,
       event: { direction: EventDirection.OUTBOUND },
     };
     const { addBulk, run } = createHarness([row]);
@@ -111,5 +123,37 @@ describe('OutboxSweeperProcessor', () => {
       (call) => (call[0] as { opts: { jobId: string } }[])[0]?.opts.jobId,
     );
     expect(ids).toEqual(['d-1', 'd-1']);
+  });
+
+  const stranded = (status: string) => ({
+    id: 'd-1',
+    status,
+    workspaceId: 'w-1',
+    eventId: 'e-1',
+    attemptCount: 1,
+    maxAttempts: 5,
+    event: { direction: EventDirection.OUTBOUND },
+  });
+
+  it('leaves a delivery with a live job alone', async () => {
+    const { addBulk, getJob, run } = createHarness([stranded(DeliveryStatus.PENDING)]);
+    getJob.mockResolvedValue({ getState: async () => 'waiting' });
+    await expect(run()).resolves.toEqual({ scanned: 1, requeued: 0 });
+    expect(addBulk).not.toHaveBeenCalled();
+  });
+
+  it('replaces a finished job and releases an abandoned PROCESSING row', async () => {
+    const remove = vi.fn().mockResolvedValue(undefined);
+    const { addBulk, getJob, updateMany, run } = createHarness([
+      stranded(DeliveryStatus.PROCESSING),
+    ]);
+    getJob.mockResolvedValue({ getState: async () => 'completed', remove });
+    await expect(run()).resolves.toEqual({ scanned: 1, requeued: 1 });
+    expect(remove).toHaveBeenCalled();
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { id: 'd-1', status: DeliveryStatus.PROCESSING },
+      data: { status: DeliveryStatus.RETRYING },
+    });
+    expect(addBulk).toHaveBeenCalled();
   });
 });

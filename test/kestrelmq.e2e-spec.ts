@@ -1466,4 +1466,74 @@ describe('KestrelMQ End-to-End Integration Suite (Testcontainers)', () => {
       (await httpJson<unknown>(env.apiBaseUrl, `/internal/workspaces/${coreWorkspaceId}/metrics`, { headers: admin })).status,
     ).toBe(404);
   });
+
+  it('Flow 10: plan-driven retention and outbox recovery of stranded deliveries against real PostgreSQL', async () => {
+    const { OutboxSweeperProcessor } = await import('../src/modules/worker/outbox-sweeper.processor.js');
+    const { RetentionProcessor } = await import('../src/modules/worker/retention.processor.js');
+    const admin = { 'x-internal-secret': E2E_CORE_ADMIN_SECRET };
+
+    const provision = async (): Promise<string> => {
+      const created = await httpJson<{ coreWorkspaceId: string }>(env.apiBaseUrl, '/internal/workspaces', {
+        method: 'POST',
+        json: { externalRef: `org_${randomUUID()}`, name: 'Retention Tenant' },
+        headers: admin,
+      });
+      return created.body.coreWorkspaceId;
+    };
+    const freeId = await provision();
+    const proId = await provision();
+    const patched = await httpJson<{ retentionDays: number }>(
+      env.apiBaseUrl,
+      `/internal/workspaces/${proId}/plan`,
+      { method: 'PATCH', json: { plan: 'PRO' }, headers: admin },
+    );
+    expect(patched.body.retentionDays).toBe(30);
+    expect((await env.prisma.workspace.findUniqueOrThrow({ where: { id: freeId } })).retentionDays).toBe(7);
+
+    const strand = async (workspaceId: string, status: 'PENDING' | 'SCHEDULED' | 'RETRYING' | 'PROCESSING') => {
+      const event = await env.prisma.event.create({
+        data: {
+          workspaceId,
+          eventName: 'stranded.probe',
+          recipient: {},
+          payload: {},
+          direction: 'OUTBOUND',
+          ...(status === 'SCHEDULED' ? { scheduledFor: new Date() } : {}),
+        },
+      });
+      const delivery = await env.prisma.delivery.create({
+        data: {
+          workspaceId,
+          eventId: event.id,
+          status,
+          ...(status === 'RETRYING' ? { nextRetryAt: new Date() } : {}),
+        },
+      });
+      return delivery.id;
+    };
+    const ids = [
+      await strand(freeId, 'PENDING'),
+      await strand(freeId, 'SCHEDULED'),
+      await strand(proId, 'RETRYING'),
+      await strand(proId, 'PROCESSING'),
+    ];
+
+    await env.workerContext
+      .get(OutboxSweeperProcessor)
+      .process({ data: { nowMs: Date.now() + 10 * 60_000 } } as never);
+
+    // No integration is attached, so each recovered job is claimed once and fails terminally.
+    await pollUntil(
+      () => env.prisma.delivery.findMany({ where: { id: { in: ids } }, include: { attempts: true } }),
+      (rows) => rows.every((row) => row.status === 'FAILED' && row.attempts.length === 1),
+      { description: 'stranded deliveries recovered' },
+    );
+
+    await env.workerContext
+      .get(RetentionProcessor)
+      .process({ data: { nowMs: Date.now() + 8 * 86_400_000 } } as never);
+
+    expect(await env.prisma.delivery.count({ where: { workspaceId: freeId } })).toBe(0);
+    expect(await env.prisma.delivery.count({ where: { workspaceId: proId } })).toBe(2);
+  });
 });

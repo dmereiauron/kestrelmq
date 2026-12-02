@@ -16,7 +16,7 @@ import {
   TERMINAL_DELIVERY_STATUSES,
 } from './retention.processor.js';
 
-function createHarness(retentionDays = 30) {
+function createHarness(retentionDays = 30, windows: (number | null)[] = [null]) {
   const findMany = vi.fn().mockResolvedValue([]);
   const deleteMany = vi.fn(async (args: { where: { id: { in: string[] } } }) => ({
     count: args.where.id.in.length,
@@ -38,7 +38,10 @@ function createHarness(retentionDays = 30) {
         findMany: deliveryFindMany,
         deleteMany: deliveryDeleteMany,
       },
-      workspace: { updateMany: workspaceUpdateMany },
+      workspace: {
+        updateMany: workspaceUpdateMany,
+        findMany: vi.fn().mockResolvedValue(windows.map((days) => ({ retentionDays: days }))),
+      },
     } as unknown as PrismaService,
     { get: () => retentionDays } as unknown as ConfigService<EnvConfig, true>,
     {
@@ -122,6 +125,7 @@ describe('RetentionProcessor', () => {
         delivery: {
           createdAt: { lt: cutoff },
           status: { in: [DeliveryStatus.DELIVERED, DeliveryStatus.FAILED, DeliveryStatus.CANCELED] },
+          workspace: { retentionDays: null },
         },
       },
       select: { id: true },
@@ -142,6 +146,29 @@ describe('RetentionProcessor', () => {
     expect([...TERMINAL_DELIVERY_STATUSES].sort()).toEqual(
       [DeliveryStatus.CANCELED, DeliveryStatus.DELIVERED, DeliveryStatus.FAILED].sort(),
     );
+  });
+
+  it('applies each workspace retention window separately', async () => {
+    const { processor, findMany } = createHarness(30, [7, 30, null]);
+    const nowMs = Date.parse('2026-11-27T03:00:00.000Z');
+
+    await processor.process({ data: { nowMs } } as unknown as Job<
+      CleanupDeliveryAttemptsJobPayload,
+      RetentionCleanupResult,
+      string
+    >);
+
+    const applied = findMany.mock.calls.map((call) => {
+      const { where } = call[0] as {
+        where: { createdAt: { lt: Date }; delivery: { workspace: { retentionDays: number | null } } };
+      };
+      return [where.delivery.workspace.retentionDays, where.createdAt.lt.toISOString().slice(0, 10)];
+    });
+    expect(applied).toEqual([
+      [7, '2026-11-20'],
+      [30, '2026-10-28'],
+      [null, '2026-10-28'],
+    ]);
   });
 
   it('performs no deletes when nothing expired and respects the maxBatches ceiling', async () => {

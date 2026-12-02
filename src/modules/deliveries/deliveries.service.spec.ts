@@ -254,7 +254,7 @@ describe('DeliveriesService & cursor utilities', () => {
     expect(res.replayed).toBe(true);
     expect(res.status).toBe(DeliveryStatus.PENDING);
     expect(res.nextRetryAt).toBeNull();
-    expect(res.jobId.startsWith(`${deliveryId}-replay-`)).toBe(true);
+    expect(res.jobId).toBe(deliveryId);
     expect(update).toHaveBeenCalledWith({
       where: { id: deliveryId },
       data: {

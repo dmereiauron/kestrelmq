@@ -17,6 +17,7 @@ import {
   type DeliveryJobPayload,
   KESTREL_BACKOFF_TYPE,
 } from '../../common/queue/queue.constants.js';
+import { removeDeliveryJob } from '../../common/queue/delivery-jobs.js';
 import type { Prisma } from '../../generated/prisma/client.js';
 import {
   DeliveryStatus,
@@ -391,7 +392,10 @@ export class InboundService {
 
           await tx.delivery.update({
             where: { id: item.id },
-            data: { status: nextStatus },
+            data: {
+              status: nextStatus,
+              nextRetryAt: delayMs > 0 ? new Date(Date.now() + delayMs) : null,
+            },
           });
 
           scheduledItems.push({
@@ -410,7 +414,10 @@ export class InboundService {
     );
 
     if (drainedDeliveries.length > 0) {
-      const resumeBatchToken = randomUUID();
+      // Pausing leaves the old job behind (completed or delayed); drop it so the new one is accepted.
+      for (const delivery of drainedDeliveries) {
+        await removeDeliveryJob(this.#deliveriesQueue, delivery.id);
+      }
       await this.#deliveriesQueue.addBulk(
         drainedDeliveries.map((delivery) => ({
           name: DELIVERY_JOB_NAMES.DELIVER_INBOUND,
@@ -420,7 +427,7 @@ export class InboundService {
             eventId: delivery.eventId,
           },
           opts: {
-            jobId: `${delivery.id}-resume-${resumeBatchToken}`,
+            jobId: delivery.id,
             attempts: delivery.maxAttempts,
             backoff: {
               type: KESTREL_BACKOFF_TYPE,

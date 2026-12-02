@@ -56,6 +56,7 @@ function makeJob(
 describe('DeliveryProcessor (@Processor("deliveries"))', () => {
   let deliveryFindUniqueMock: ReturnType<typeof vi.fn>;
   let deliveryUpdateMock: ReturnType<typeof vi.fn>;
+  let claimMock: ReturnType<typeof vi.fn>;
   let attemptCreateMock: ReturnType<typeof vi.fn>;
   let egressRateLimitMock: ReturnType<typeof vi.fn>;
   let decryptCredentialsMock: ReturnType<typeof vi.fn>;
@@ -78,6 +79,7 @@ describe('DeliveryProcessor (@Processor("deliveries"))', () => {
     recordUsageMock = vi.fn().mockResolvedValue(undefined);
     deliveryUpdateMock = vi.fn().mockResolvedValue({});
     attemptCreateMock = vi.fn().mockResolvedValue({});
+    claimMock = vi.fn().mockResolvedValue({ count: 1 });
 
     const txClient = {
       deliveryAttempt: { create: attemptCreateMock },
@@ -88,6 +90,7 @@ describe('DeliveryProcessor (@Processor("deliveries"))', () => {
       delivery: {
         findUnique: deliveryFindUniqueMock,
         update: deliveryUpdateMock,
+        updateMany: claimMock,
       },
       $transaction: vi.fn(async (cb: (tx: typeof txClient) => Promise<unknown>) => cb(txClient)),
     } as unknown as PrismaService;
@@ -339,6 +342,34 @@ describe('DeliveryProcessor (@Processor("deliveries"))', () => {
     );
   });
 
+  it('skips without sending when the atomic claim loses', async () => {
+    const deliveryId = randomUUID();
+    deliveryFindUniqueMock.mockResolvedValueOnce({
+      id: deliveryId,
+      status: DeliveryStatus.PROCESSING,
+      attemptCount: 0,
+      maxAttempts: 5,
+      event: { direction: EventDirection.OUTBOUND, inboundSource: null, payload: {} },
+    });
+    claimMock.mockResolvedValueOnce({ count: 0 });
+
+    await processor.process(
+      makeJob({ deliveryId, workspaceId: randomUUID(), eventId: randomUUID() }),
+    );
+
+    expect(claimMock).toHaveBeenCalledWith({
+      where: {
+        id: deliveryId,
+        status: {
+          in: [DeliveryStatus.PENDING, DeliveryStatus.SCHEDULED, DeliveryStatus.RETRYING],
+        },
+      },
+      data: { status: DeliveryStatus.PROCESSING, nextRetryAt: null },
+    });
+    expect(providerSendMock).not.toHaveBeenCalled();
+    expect(attemptCreateMock).not.toHaveBeenCalled();
+  });
+
   it('short-circuits missing, terminal (DELIVERED/CANCELED), and PAUSED deliveries without invoking providers', async () => {
     const payload: DeliveryJobPayload = {
       deliveryId: randomUUID(),
@@ -366,8 +397,8 @@ describe('DeliveryProcessor (@Processor("deliveries"))', () => {
     });
     await processor.process(makeJob(payload));
 
-    expect(deliveryUpdateMock).toHaveBeenCalledWith({
-      where: { id: payload.deliveryId },
+    expect(claimMock).toHaveBeenCalledWith({
+      where: { id: payload.deliveryId, status: { in: expect.any(Array) } },
       data: { status: DeliveryStatus.PAUSED },
     });
     expect(providerSendMock).not.toHaveBeenCalled();

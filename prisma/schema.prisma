@@ -51,6 +51,8 @@ enum DeliveryStatus {
   PENDING
   SCHEDULED
   RETRYING
+  /// Claimed by a worker; the send is in flight.
+  PROCESSING
   DELIVERED
   FAILED
   CANCELED
@@ -105,6 +107,8 @@ model Workspace {
   suspendedReason                String?       @map("suspended_reason")
   /// Opaque external identifier (e.g. a control-plane tenant id) used to correlate this workspace.
   externalRef                    String?       @unique @map("external_ref")
+  /// Audit retention window in days; null falls back to `RETENTION_DAYS`.
+  retentionDays                  Int?          @map("retention_days")
   webhookSigningSecret           String        @map("webhook_signing_secret")
   /// Outgoing signing secret (AES-256-GCM packed Base64) kept valid during the rotation grace window.
   previousSigningSecretEncrypted String?       @map("previous_signing_secret_encrypted") @db.Text

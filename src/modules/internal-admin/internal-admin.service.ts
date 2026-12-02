@@ -14,6 +14,10 @@ import type { EnvConfig } from '../../config/env.validation.js';
 import type { JwtAccessPayload } from '../auth/interfaces/jwt-payload.interface.js';
 import type { CreateInternalSessionDto } from './dto/create-internal-session.dto.js';
 import type { CreateInternalWorkspaceDto } from './dto/create-internal-workspace.dto.js';
+import {
+  PLAN_RETENTION_DAYS,
+  type UpdateWorkspacePlanDto,
+} from './dto/update-workspace-plan.dto.js';
 import type { UpdateWorkspaceStatusDto } from './dto/update-workspace-status.dto.js';
 
 export interface InternalWorkspaceCreatedResponse {
@@ -34,6 +38,11 @@ export interface InternalWorkspaceStatusResponse {
   readonly isSuspended: boolean;
   readonly suspendedReason: string | null;
   readonly updatedAt: Date;
+}
+
+export interface InternalWorkspacePlanResponse {
+  readonly coreWorkspaceId: string;
+  readonly retentionDays: number;
 }
 
 export interface InternalWorkspaceMetricsResponse {
@@ -172,6 +181,7 @@ export class InternalAdminService {
           name,
           slug: `${slugify(name)}-${randomBytes(4).toString('hex')}`,
           externalRef,
+          retentionDays: PLAN_RETENTION_DAYS.FREE,
           webhookSigningSecret: `whsec_${randomBytes(32).toString('hex')}`,
           apiKeys: {
             create: { name: 'default', keyHash: this.#cryptoService.hashSha256(apiKey) },
@@ -231,9 +241,25 @@ export class InternalAdminService {
     };
   }
 
+  /** Core stores no plan; it only keeps the retention window the plan implies. */
+  async updatePlan(
+    workspaceId: string,
+    dto: UpdateWorkspacePlanDto,
+  ): Promise<InternalWorkspacePlanResponse> {
+    const retentionDays = dto.retentionDays ?? PLAN_RETENTION_DAYS[dto.plan];
+    const { count } = await this.#prismaService.workspace.updateMany({
+      where: { id: workspaceId },
+      data: { retentionDays },
+    });
+    if (count === 0) {
+      throw new NotFoundException('Workspace not found');
+    }
+    return { coreWorkspaceId: workspaceId, retentionDays };
+  }
+
   /**
    * Counts deliveries created since the start of the current UTC month. Totals are bounded by delivery
-   * retention (`RETENTION_DAYS`): rows purged by the daily cleanup are no longer counted.
+   * retention: rows purged by the daily cleanup are no longer counted.
    */
   async getMetrics(workspaceId: string, now: Date = new Date()): Promise<InternalWorkspaceMetricsResponse> {
     const existing = await this.#prismaService.workspace.findUnique({

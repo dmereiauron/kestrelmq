@@ -42,6 +42,7 @@ interface WorkspaceRecord {
   readonly slug: string;
   readonly createdAt: Date;
   readonly updatedAt: Date;
+  readonly retentionDays: number | null;
 }
 
 const WORKSPACE_RECORD_SELECT = {
@@ -50,6 +51,7 @@ const WORKSPACE_RECORD_SELECT = {
   slug: true,
   createdAt: true,
   updatedAt: true,
+  retentionDays: true,
 } as const;
 
 export interface WorkspaceMemberResponse {
@@ -436,7 +438,7 @@ export class WorkspacesService {
       name: workspace.name,
       slug: workspace.slug,
       rateLimitPerMinute: this.#rateLimitPerMinute,
-      retentionDays: this.#retentionDays,
+      retentionDays: workspace.retentionDays ?? this.#retentionDays,
       createdAt: workspace.createdAt,
       updatedAt: workspace.updatedAt,
     };

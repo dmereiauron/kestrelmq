@@ -11,6 +11,7 @@ import {
   DLQ_JOB_NAMES,
   type DlqJobPayload,
 } from '../../common/queue/queue.constants.js';
+import { CLAIMABLE_STATUSES } from '../../common/queue/delivery-jobs.js';
 import { RedisService } from '../../common/redis/redis.service.js';
 import {
   maskSensitiveData,
@@ -229,8 +230,8 @@ export class DeliveryProcessor extends WorkerHost {
 
     if (delivery.status === DeliveryStatus.PAUSED || isInboundPaused) {
       if (delivery.status !== DeliveryStatus.PAUSED) {
-        await this.#prismaService.delivery.update({
-          where: { id: delivery.id },
+        await this.#prismaService.delivery.updateMany({
+          where: { id: delivery.id, status: { in: [...CLAIMABLE_STATUSES] } },
           data: { status: DeliveryStatus.PAUSED },
         });
       }
@@ -264,6 +265,16 @@ export class DeliveryProcessor extends WorkerHost {
       direction: delivery.event.direction,
       payload: payloadObj,
     };
+
+    // Atomic claim: only one job can move the row into PROCESSING, so duplicates never send twice.
+    const claim = await this.#prismaService.delivery.updateMany({
+      where: { id: delivery.id, status: { in: [...CLAIMABLE_STATUSES] } },
+      data: { status: DeliveryStatus.PROCESSING, nextRetryAt: null },
+    });
+    if (claim.count === 0) {
+      this.#logger.debug(`Skipping delivery already claimed or finished: ${delivery.id}`);
+      return;
+    }
 
     const startedAt = performance.now();
 
