@@ -107,6 +107,7 @@ Consecutive terminal, `5xx` and timeout/network delivery failures per outbound i
    - `is_suspended` (BOOLEAN, default `false`) — when `true`, ingestion is rejected with `402 WORKSPACE_SUSPENDED`
    - `suspended_reason` (VARCHAR, NULLABLE)
    - `external_ref` (VARCHAR, UNIQUE, NULLABLE) — opaque control-plane tenant id set through the Internal Admin API
+   - `retention_days` (INTEGER, NULLABLE): audit retention window; null falls back to `RETENTION_DAYS`
    - `webhook_signing_secret` (VARCHAR)
    - `previous_signing_secret_encrypted` (TEXT, NULLABLE) — outgoing secret kept during the rotation grace window
    - `previous_signing_secret_expires_at` (TIMESTAMP, NULLABLE)
@@ -182,7 +183,7 @@ Consecutive terminal, `5xx` and timeout/network delivery failures per outbound i
    - `event_id` (FK -> `events.id`, ON DELETE CASCADE)
    - `routing_rule_id` (FK -> `routing_rules.id`, NULLABLE)
    - `integration_id` (FK -> `integrations.id`, NULLABLE)
-   - `status` (ENUM: `PENDING`, `SCHEDULED`, `RETRYING`, `DELIVERED`, `FAILED`, `CANCELED`, `PAUSED`)
+   - `status` (ENUM: `PENDING`, `SCHEDULED`, `RETRYING`, `PROCESSING`, `DELIVERED`, `FAILED`, `CANCELED`, `PAUSED`)
    - `attempt_count` (INT, DEFAULT 0)
    - `max_attempts` (INT, DEFAULT 5)
    - `next_retry_at` (TIMESTAMP, NULLABLE)
@@ -262,7 +263,7 @@ Consecutive terminal, `5xx` and timeout/network delivery failures per outbound i
 | `POST` | `/v1/auth/logout` | Access JWT | Revoke current Refresh token | `204, 401` |
 | `POST` | `/v1/workspaces` | Access JWT | Create a new workspace | `201, 400, 401, 409` |
 | `PATCH` | `/v1/integrations/:id` | Access JWT (`OWNER, ADMIN`) | Update integration (webhook URL SSRF-validated) | `200, 404, 422` |
-| `GET` | `/v1/workspaces/:id` | Access JWT (`OWNER, ADMIN, VIEWER`) | Get workspace with effective limits (`rateLimitPerMinute` from `RATE_LIMIT_MAX`, `retentionDays` from `RETENTION_DAYS`) | `200, 403, 404` |
+| `GET` | `/v1/workspaces/:id` | Access JWT (`OWNER, ADMIN, VIEWER`) | Get workspace with effective limits (`rateLimitPerMinute` from `RATE_LIMIT_MAX`, `retentionDays` from the workspace, else `RETENTION_DAYS`) | `200, 403, 404` |
 | `PATCH` | `/v1/workspaces/:id` | Access JWT (`OWNER, ADMIN`) | Update workspace `name` | `200, 400, 403, 404` |
 | `GET` | `/v1/workspaces/:id/members` | Access JWT (`OWNER, ADMIN, VIEWER`) | List members: `id` (membership UUID), `workspaceId`, `userId`, `email`, `fullName`, `role`, `createdAt` | `200, 403` |
 | `POST` | `/v1/workspaces/:id/members` | Access JWT (`OWNER, ADMIN`) | Add member to workspace | `201, 403, 404, 409` |
@@ -354,6 +355,7 @@ Optional surface that lets a control plane (e.g. `kestrelmq-cloud`) use this ser
 - **Routes** (outside the `/v1` prefix, excluded from OpenAPI):
   - `POST /internal/workspaces` `{ externalRef, name }` → `201 { coreWorkspaceId, externalRef, apiKey, createdAt }` (creates the workspace and an initial live API key; caches `workspace:{id}:state`)
   - `PATCH /internal/workspaces/:id/status` `{ isSuspended, reason? }` → `200 { coreWorkspaceId, isSuspended, suspendedReason, updatedAt }` (PostgreSQL + Redis `workspace:{id}:state`)
+  - `PATCH /internal/workspaces/:id/plan` `{ plan: FREE|PRO, retentionDays? }` → `200 { coreWorkspaceId, retentionDays }` (defaults: `FREE` 7, `PRO` 30; new internal workspaces start at 7)
   - `GET /internal/workspaces/:id/metrics` → `200 { coreWorkspaceId, totalDeliveriesCurrentMonth, failedDeliveriesCurrentMonth, activeEndpoints }`
   - `DELETE /internal/workspaces/:id` → `204` (cascade delete; clears the state and API key caches)
 - **Suspension enforcement:** `POST /v1/events`, `POST /v1/events/bulk` and `POST /v1/inbound/:sourceSlug` read `workspace:{id}:state` from Redis (PostgreSQL fallback + cache repopulation) and reject with `402 { code: 'WORKSPACE_SUSPENDED', message: 'Workspace ingestion is suspended', reason }`.

@@ -1,14 +1,9 @@
 import { Injectable } from '@nestjs/common';
-import { performance } from 'node:perf_hooks';
+import { PinnedHttpClient } from '../../../common/security/pinned-http.client.js';
+import { SsrfGuard } from '../../../common/security/ssrf-guard.js';
 import { IntegrationChannel, IntegrationProvider } from '../../../generated/prisma/enums.js';
+import { ProviderConfigurationError } from '../errors/provider-delivery.error.js';
 import {
-  isRetryableStatusCode,
-  ProviderConfigurationError,
-  ProviderDeliveryError,
-  redactSecretsFromText,
-} from '../errors/provider-delivery.error.js';
-import {
-  DEFAULT_PROVIDER_TIMEOUT_MS,
   NotificationProvider,
   type ProviderSendRequest,
   type ProviderSendResult,
@@ -19,6 +14,7 @@ import {
   parseMailgunCredentials,
   type ProviderCredentials,
 } from '../schemas/provider-credentials.schema.js';
+import { sendPinnedProviderRequest } from './pinned-provider-request.js';
 
 const MAILGUN_US_BASE_URL = 'https://api.mailgun.net' as const;
 const MAILGUN_EU_BASE_URL = 'https://api.eu.mailgun.net' as const;
@@ -39,6 +35,15 @@ function buildBasicAuthHeader(apiKey: string): string {
 export class MailgunAdapter extends NotificationProvider {
   override readonly provider = IntegrationProvider.MAILGUN;
   override readonly channel = IntegrationChannel.EMAIL;
+
+  readonly #ssrfGuard: SsrfGuard;
+  readonly #httpClient: PinnedHttpClient;
+
+  constructor(ssrfGuard: SsrfGuard, httpClient: PinnedHttpClient) {
+    super();
+    this.#ssrfGuard = ssrfGuard;
+    this.#httpClient = httpClient;
+  }
 
   override async send(request: ProviderSendRequest): Promise<ProviderSendResult> {
     const credentials = parseMailgunCredentials(request.credentials);
@@ -139,50 +144,15 @@ export class MailgunAdapter extends NotificationProvider {
 
   async #executeMailgunRequest(
     endpoint: string,
-    init: Omit<RequestInit, 'signal'>,
+    init: { method: 'GET' | 'POST'; headers?: Record<string, string>; body?: string },
     apiKey: string,
   ): Promise<ProviderSendResult> {
-    const startedAt = performance.now();
-
-    let response: Response;
-    try {
-      response = await fetch(endpoint, {
-        ...init,
-        signal: AbortSignal.timeout(DEFAULT_PROVIDER_TIMEOUT_MS),
-      });
-    } catch (error: unknown) {
-      const durationMs = Math.round(performance.now() - startedAt);
-      const rawMessage = error instanceof Error ? error.message : 'Mailgun REST API network error';
-      throw new ProviderDeliveryError({
-        provider: this.provider,
-        message: redactSecretsFromText(`Mailgun request failed: ${rawMessage}`, [apiKey]),
-        retryable: true,
-        statusCode: null,
-        responseBody: null,
-        durationMs,
-        cause: error,
-      });
-    }
-
-    const responseBody = await response.text();
-    const durationMs = Math.round(performance.now() - startedAt);
-
-    if (!response.ok) {
-      throw new ProviderDeliveryError({
-        provider: this.provider,
-        message: `Mailgun API responded with HTTP ${response.status}`,
-        retryable: isRetryableStatusCode(response.status),
-        statusCode: response.status,
-        responseBody: redactSecretsFromText(responseBody, [apiKey]),
-        durationMs,
-      });
-    }
-
-    return {
+    return sendPinnedProviderRequest(this.#ssrfGuard, this.#httpClient, {
       provider: this.provider,
-      statusCode: response.status,
-      responseBody,
-      durationMs,
-    };
+      label: 'Mailgun API',
+      endpoint,
+      ...init,
+      secret: apiKey,
+    });
   }
 }

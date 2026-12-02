@@ -64,20 +64,20 @@ describe('RedisService', () => {
     const disconnectSpy = vi.spyOn(client, 'disconnect').mockReturnValue(undefined);
 
     Object.defineProperty(client, 'status', { value: 'end', configurable: true });
-    await service.onModuleDestroy();
+    await service.onApplicationShutdown();
     expect(quitSpy).not.toHaveBeenCalled();
     expect(disconnectSpy).not.toHaveBeenCalled();
 
     Object.defineProperty(client, 'status', { value: 'wait', configurable: true });
-    await service.onModuleDestroy();
+    await service.onApplicationShutdown();
     expect(disconnectSpy).toHaveBeenCalledTimes(1);
 
     Object.defineProperty(client, 'status', { value: 'ready', configurable: true });
-    await service.onModuleDestroy();
+    await service.onApplicationShutdown();
     expect(quitSpy).toHaveBeenCalledTimes(1);
 
     quitSpy.mockRejectedValueOnce(new Error('Connection closed'));
-    await service.onModuleDestroy();
+    await service.onApplicationShutdown();
     expect(disconnectSpy).toHaveBeenCalledTimes(2);
   });
 

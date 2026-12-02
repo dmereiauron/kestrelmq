@@ -89,48 +89,57 @@ export class RetentionProcessor extends WorkerHost implements OnModuleInit {
     let totalDeleted = 0;
     let totalDeliveriesDeleted = 0;
 
-    const cutoffDate = resolveRetentionCutoff(this.#retentionDays, nowMs);
-    const expiredDeliveryWhere = {
-      createdAt: { lt: cutoffDate },
-      status: { in: [...TERMINAL_DELIVERY_STATUSES] },
-    };
+    // One pass per distinct retention window; workspaces without one use `RETENTION_DAYS`.
+    const windows = await this.#prismaService.workspace.findMany({
+      distinct: ['retentionDays'],
+      select: { retentionDays: true },
+    });
 
-    // Attempts first, in bounded batches, so the delivery delete never cascades a huge set.
-    for (let batchIndex = 0; batchIndex < maxBatches; batchIndex += 1) {
-      const expiredBatch = await this.#prismaService.deliveryAttempt.findMany({
-        where: { createdAt: { lt: cutoffDate }, delivery: expiredDeliveryWhere },
-        select: { id: true },
-        orderBy: { createdAt: 'asc' },
-        take: batchSize,
-      });
-      if (expiredBatch.length === 0) {
-        break;
-      }
-      const { count } = await this.#prismaService.deliveryAttempt.deleteMany({
-        where: { id: { in: expiredBatch.map((item) => item.id) } },
-      });
-      totalDeleted += count;
-      if (expiredBatch.length < batchSize) {
-        break;
-      }
-    }
+    for (const { retentionDays } of windows) {
+      const cutoffDate = resolveRetentionCutoff(retentionDays ?? this.#retentionDays, nowMs);
+      const expiredDeliveryWhere = {
+        createdAt: { lt: cutoffDate },
+        status: { in: [...TERMINAL_DELIVERY_STATUSES] },
+        workspace: { retentionDays },
+      };
 
-    for (let batchIndex = 0; batchIndex < maxBatches; batchIndex += 1) {
-      const expiredBatch = await this.#prismaService.delivery.findMany({
-        where: expiredDeliveryWhere,
-        select: { id: true },
-        orderBy: { createdAt: 'asc' },
-        take: batchSize,
-      });
-      if (expiredBatch.length === 0) {
-        break;
+      // Attempts first, in bounded batches, so the delivery delete never cascades a huge set.
+      for (let batchIndex = 0; batchIndex < maxBatches; batchIndex += 1) {
+        const expiredBatch = await this.#prismaService.deliveryAttempt.findMany({
+          where: { createdAt: { lt: cutoffDate }, delivery: expiredDeliveryWhere },
+          select: { id: true },
+          orderBy: { createdAt: 'asc' },
+          take: batchSize,
+        });
+        if (expiredBatch.length === 0) {
+          break;
+        }
+        const { count } = await this.#prismaService.deliveryAttempt.deleteMany({
+          where: { id: { in: expiredBatch.map((item) => item.id) } },
+        });
+        totalDeleted += count;
+        if (expiredBatch.length < batchSize) {
+          break;
+        }
       }
-      const { count } = await this.#prismaService.delivery.deleteMany({
-        where: { id: { in: expiredBatch.map((item) => item.id) } },
-      });
-      totalDeliveriesDeleted += count;
-      if (expiredBatch.length < batchSize) {
-        break;
+
+      for (let batchIndex = 0; batchIndex < maxBatches; batchIndex += 1) {
+        const expiredBatch = await this.#prismaService.delivery.findMany({
+          where: expiredDeliveryWhere,
+          select: { id: true },
+          orderBy: { createdAt: 'asc' },
+          take: batchSize,
+        });
+        if (expiredBatch.length === 0) {
+          break;
+        }
+        const { count } = await this.#prismaService.delivery.deleteMany({
+          where: { id: { in: expiredBatch.map((item) => item.id) } },
+        });
+        totalDeliveriesDeleted += count;
+        if (expiredBatch.length < batchSize) {
+          break;
+        }
       }
     }
 

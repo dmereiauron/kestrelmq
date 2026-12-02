@@ -9,6 +9,7 @@ import {
   DELIVERIES_DLQ_QUEUE,
   DELIVERIES_QUEUE,
   MAINTENANCE_QUEUE,
+  OUTBOX_SWEEPER_QUEUE,
 } from './common/queue/queue.constants.js';
 import { RedisService } from './common/redis/redis.service.js';
 import type { EnvConfig } from './config/env.validation.js';
@@ -17,7 +18,9 @@ import {
   registerShutdownHandlers,
   type ShutdownStep,
 } from './modules/worker/graceful-shutdown.js';
+import { UsageReporterService } from './modules/usage-reporter/usage-reporter.service.js';
 import { DeliveryProcessor } from './modules/worker/delivery.processor.js';
+import { OutboxSweeperProcessor } from './modules/worker/outbox-sweeper.processor.js';
 import { RetentionProcessor } from './modules/worker/retention.processor.js';
 import { WorkerModule } from './modules/worker/worker.module.js';
 
@@ -30,19 +33,34 @@ async function bootstrapWorker(): Promise<void> {
   const processors: readonly WorkerHost[] = [
     appContext.get(DeliveryProcessor),
     appContext.get(RetentionProcessor),
+    appContext.get(OutboxSweeperProcessor),
   ];
-  const queues = [DELIVERIES_QUEUE, DELIVERIES_DLQ_QUEUE, MAINTENANCE_QUEUE].map((name) =>
+  const queues = [
+    DELIVERIES_QUEUE,
+    DELIVERIES_DLQ_QUEUE,
+    MAINTENANCE_QUEUE,
+    OUTBOX_SWEEPER_QUEUE,
+  ].map((name) =>
     appContext.get<Queue>(getQueueToken(name), { strict: false }),
   );
   const prismaService = appContext.get(PrismaService);
   const redisService = appContext.get(RedisService);
+  const usageReporter = appContext.get(UsageReporterService, { strict: false });
 
-  // Dependency order: stop consuming (waits for in-flight jobs) -> queues -> Prisma -> Redis -> Nest context.
+  // Dependency order: stop consuming (waits for in-flight jobs) -> usage flush -> queues -> Prisma -> Redis -> context.
   const steps: readonly ShutdownStep[] = [
     {
       name: 'bullmq-workers',
       close: async (force) => {
         await Promise.all(processors.map((processor) => processor.worker.close(force)));
+      },
+    },
+    {
+      name: 'usage-flush',
+      close: async (force) => {
+        if (!force) {
+          await usageReporter.shutdown();
+        }
       },
     },
     {
@@ -52,7 +70,7 @@ async function bootstrapWorker(): Promise<void> {
       },
     },
     { name: 'prisma', close: () => prismaService.$disconnect() },
-    { name: 'redis', close: () => redisService.onModuleDestroy() },
+    { name: 'redis', close: () => redisService.onApplicationShutdown() },
     { name: 'nest-context', close: () => appContext.close() },
   ];
 

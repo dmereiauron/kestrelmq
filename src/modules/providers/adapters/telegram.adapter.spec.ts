@@ -1,5 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  PinnedHttpClient,
+  PinnedHttpRequest,
+} from '../../../common/security/pinned-http.client.js';
+import type { SsrfGuard } from '../../../common/security/ssrf-guard.js';
 import { IntegrationChannel, IntegrationProvider } from '../../../generated/prisma/enums.js';
 import {
   ProviderConfigurationError,
@@ -13,7 +18,24 @@ describe('TelegramAdapter', () => {
   let botToken: string;
 
   beforeEach(() => {
-    adapter = new TelegramAdapter();
+    const ssrfGuard = {
+      resolveAndValidate: vi.fn(async (candidate: string) => ({ url: new URL(candidate) })),
+    };
+    // Bridges the pinned client onto the stubbed global fetch so request assertions stay readable.
+    const httpClient = {
+      request: async (req: PinnedHttpRequest) => {
+        const res = await fetch(req.target.url.href, {
+          method: req.method!,
+          headers: req.headers,
+          ...(req.body !== undefined ? { body: req.body } : {}),
+        });
+        return { statusCode: res.status, body: await res.text() };
+      },
+    };
+    adapter = new TelegramAdapter(
+      ssrfGuard as unknown as SsrfGuard,
+      httpClient as unknown as PinnedHttpClient,
+    );
     botToken = `123456789:${randomBytes(18).toString('hex')}`;
   });
 

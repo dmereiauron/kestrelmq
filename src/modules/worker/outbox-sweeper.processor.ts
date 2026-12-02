@@ -1,6 +1,7 @@
 import { InjectQueue, Processor, WorkerHost } from '@nestjs/bullmq';
 import { Logger, type OnModuleInit } from '@nestjs/common';
 import type { Job, Queue } from 'bullmq';
+import { CLAIMABLE_STATUSES, removeDeliveryJob } from '../../common/queue/delivery-jobs.js';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import {
   DELIVERIES_QUEUE,
@@ -17,18 +18,20 @@ export const OUTBOX_SWEEPER_SCHEDULER_ID = 'outbox-sweeper-cron' as const;
 export const OUTBOX_SWEEP_INTERVAL_MS = 60_000;
 export const OUTBOX_STALE_AFTER_MS = 30_000;
 export const OUTBOX_SWEEP_BATCH_SIZE = 200;
+/** A `PROCESSING` row older than this belongs to a dead worker (provider timeout is 10s). */
+export const PROCESSING_LEASE_MS = 5 * 60_000;
 
 export interface OutboxSweepResult {
-  /** Stale `PENDING` deliveries found this tick. */
+  /** Stale deliveries found this tick. */
   readonly scanned: number;
-  /** Jobs submitted to the delivery queue (BullMQ ignores ids that already exist). */
+  /** Jobs actually re-submitted (rows with a live job are left alone). */
   readonly requeued: number;
 }
 
 /**
- * Transactional-outbox recovery: a delivery row is committed before its BullMQ job is enqueued, so a crash or
- * Redis outage in between leaves a `PENDING` row without a job. This sweeper re-enqueues such rows. Jobs use the
- * deterministic `jobId = delivery.id`, so BullMQ drops the add when a job for that delivery already exists.
+ * Recovers deliveries that have no live BullMQ job: `PENDING` rows whose enqueue was lost, overdue
+ * `SCHEDULED`/`RETRYING` rows, and `PROCESSING` rows abandoned by a dead worker. Jobs use
+ * `jobId = delivery.id`; a waiting, delayed or active job is left untouched, a finished one is replaced.
  */
 @Processor(OUTBOX_SWEEPER_QUEUE, { concurrency: 1 })
 export class OutboxSweeperProcessor extends WorkerHost implements OnModuleInit {
@@ -68,24 +71,74 @@ export class OutboxSweeperProcessor extends WorkerHost implements OnModuleInit {
     const cutoff = new Date(nowMs - OUTBOX_STALE_AFTER_MS);
 
     const stale = await this.#prismaService.delivery.findMany({
-      where: { status: DeliveryStatus.PENDING, createdAt: { lt: cutoff } },
+      where: {
+        updatedAt: { lt: cutoff },
+        OR: [
+          { status: DeliveryStatus.PENDING },
+          { status: DeliveryStatus.RETRYING, nextRetryAt: { lt: cutoff } },
+          { status: DeliveryStatus.SCHEDULED, nextRetryAt: { lt: cutoff } },
+          {
+            status: DeliveryStatus.SCHEDULED,
+            nextRetryAt: null,
+            event: { scheduledFor: { lt: cutoff } },
+          },
+          {
+            status: DeliveryStatus.PROCESSING,
+            updatedAt: { lt: new Date(nowMs - PROCESSING_LEASE_MS) },
+          },
+        ],
+      },
       select: {
         id: true,
+        status: true,
         workspaceId: true,
         eventId: true,
+        attemptCount: true,
         maxAttempts: true,
         event: { select: { direction: true } },
       },
-      orderBy: { createdAt: 'asc' },
+      orderBy: { updatedAt: 'asc' },
       take: batchSize,
     });
 
-    if (stale.length === 0) {
-      return { scanned: 0, requeued: 0 };
+    const orphaned: typeof stale = [];
+    const queued: string[] = [];
+    for (const delivery of stale) {
+      const existing = await this.#deliveriesQueue.getJob(delivery.id);
+      if (existing) {
+        const state = await existing.getState();
+        if (state !== 'completed' && state !== 'failed' && state !== 'unknown') {
+          queued.push(delivery.id);
+          continue;
+        }
+        await removeDeliveryJob(this.#deliveriesQueue, delivery.id);
+      }
+      if (delivery.status === DeliveryStatus.PROCESSING) {
+        const released = await this.#prismaService.delivery.updateMany({
+          where: { id: delivery.id, status: DeliveryStatus.PROCESSING },
+          data: { status: DeliveryStatus.RETRYING },
+        });
+        if (released.count === 0) {
+          continue;
+        }
+      }
+      orphaned.push(delivery);
+    }
+
+    // Rotate rows that are merely backlogged to the end, so they cannot starve orphaned ones.
+    if (queued.length > 0) {
+      await this.#prismaService.delivery.updateMany({
+        where: { id: { in: queued }, status: { in: [...CLAIMABLE_STATUSES] } },
+        data: { updatedAt: new Date(nowMs) },
+      });
+    }
+
+    if (orphaned.length === 0) {
+      return { scanned: stale.length, requeued: 0 };
     }
 
     await this.#deliveriesQueue.addBulk(
-      stale.map((delivery) => ({
+      orphaned.map((delivery) => ({
         name:
           delivery.event.direction === EventDirection.INBOUND
             ? DELIVERY_JOB_NAMES.DELIVER_INBOUND
@@ -97,13 +150,17 @@ export class OutboxSweeperProcessor extends WorkerHost implements OnModuleInit {
         },
         opts: {
           jobId: delivery.id,
-          attempts: delivery.maxAttempts,
+          // `attempts` is compared with the cumulative attempt number; replays get a fresh budget.
+          attempts:
+            delivery.attemptCount < delivery.maxAttempts
+              ? delivery.maxAttempts
+              : delivery.attemptCount + delivery.maxAttempts,
           backoff: { type: KESTREL_BACKOFF_TYPE },
         },
       })),
     );
 
-    this.#logger.warn(`Outbox sweeper re-submitted ${stale.length} stale PENDING deliveries`);
-    return { scanned: stale.length, requeued: stale.length };
+    this.#logger.warn(`Outbox sweeper re-submitted ${orphaned.length} stranded deliveries`);
+    return { scanned: stale.length, requeued: orphaned.length };
   }
 }

@@ -79,6 +79,7 @@ describe('AnalyticsService', () => {
         DELIVERED: 30,
         FAILED: 6,
         RETRYING: 4,
+        PROCESSING: 0,
         PENDING: 0,
         SCHEDULED: 0,
         PAUSED: 0,

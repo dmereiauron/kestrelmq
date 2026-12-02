@@ -35,8 +35,8 @@ describe('ProviderFactory & credential schemas', () => {
       {} as unknown as SsrfGuard,
       {} as unknown as PinnedHttpClient,
     );
-    telegramAdapter = new TelegramAdapter();
-    mailgunAdapter = new MailgunAdapter();
+    telegramAdapter = new TelegramAdapter({} as unknown as SsrfGuard, {} as unknown as PinnedHttpClient);
+    mailgunAdapter = new MailgunAdapter({} as unknown as SsrfGuard, {} as unknown as PinnedHttpClient);
     factory = new ProviderFactory([webhookAdapter, telegramAdapter, mailgunAdapter]);
   });
 

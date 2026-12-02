@@ -18,7 +18,7 @@ describe('PrismaService', () => {
     await service.onModuleInit();
     expect(connectSpy).toHaveBeenCalledOnce();
 
-    await service.onModuleDestroy();
+    await service.onApplicationShutdown();
     expect(disconnectSpy).toHaveBeenCalledOnce();
   });
 });

@@ -2,6 +2,7 @@ export type DeliveryStatus =
   | 'PENDING'
   | 'SCHEDULED'
   | 'RETRYING'
+  | 'PROCESSING'
   | 'DELIVERED'
   | 'FAILED'
   | 'CANCELED'

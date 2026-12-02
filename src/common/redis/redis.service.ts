@@ -1,4 +1,4 @@
-import { Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
+import { Injectable, type OnApplicationShutdown, type OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Redis } from 'ioredis';
 import { randomUUID } from 'node:crypto';
@@ -47,7 +47,7 @@ return { 1, currentCount + 1, 0 }
 `;
 
 @Injectable()
-export class RedisService implements OnModuleInit, OnModuleDestroy {
+export class RedisService implements OnModuleInit, OnApplicationShutdown {
   readonly #client: Redis;
 
   constructor(configService: ConfigService<EnvConfig, true>) {
@@ -142,7 +142,8 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async onModuleDestroy(): Promise<void> {
+  /** Runs after the HTTP server has closed, so in-flight requests keep their connections. */
+  async onApplicationShutdown(): Promise<void> {
     const status = this.#client.status;
     if (status === 'end') {
       return;

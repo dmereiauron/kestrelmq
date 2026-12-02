@@ -89,12 +89,25 @@ export class UsageReporterService implements OnModuleInit, OnModuleDestroy {
     this.#logger.log('Cloud usage reporting enabled (flush every 60s)');
   }
 
+  #stopped = false;
+
   async onModuleDestroy(): Promise<void> {
+    await this.shutdown();
+  }
+
+  /** Stops the timer and runs one final flush. Must run while Redis is still connected; idempotent. */
+  async shutdown(): Promise<void> {
+    if (this.#stopped) {
+      return;
+    }
+    this.#stopped = true;
     if (this.#timer !== null) {
       clearInterval(this.#timer);
       this.#timer = null;
     }
     if (this.enabled) {
+      // An in-flight flush may have drained before the last deliveries were counted.
+      await this.#flushing;
       await this.flush();
     }
   }

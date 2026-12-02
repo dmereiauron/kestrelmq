@@ -308,7 +308,7 @@ Both processes validate their environment with Zod at boot (`src/config/env.vali
 | `JWT_REFRESH_TTL_SEC` | positive integer | `604800` | No | Refresh token lifetime (7 days). |
 | `RATE_LIMIT_WINDOW_MS` | positive integer | `60000` | No | Sliding-window length for the per-workspace API rate limit. |
 | `RATE_LIMIT_MAX` | positive integer | `3000` | No | Requests per window for every workspace. |
-| `RETENTION_DAYS` | positive integer | `30` | No | Age after which terminal deliveries and their `delivery_attempts` are purged by the daily cleanup job. |
+| `RETENTION_DAYS` | positive integer | `30` | No | Default age after which terminal deliveries and their `delivery_attempts` are purged; a workspace `retention_days` value overrides it. |
 | `BACKOFF_SCALE_FACTOR` | positive number | `1` | No | Multiplier applied to the retry schedule (`10s -> 1m -> 5m -> 30m -> 2h`). Keep `1` in production; tests use small values to compress retries. |
 | `CORS_ORIGINS` | comma-separated origins | `http://localhost:3001` | No | Allowed browser origins for CORS and for the CSRF origin check on cookie-authenticated mutating requests. |
 | `COOKIE_DOMAIN` | string | unset | No | Domain of the `kmq_access` / `kmq_refresh` cookies. Unset binds them to the API host. |
@@ -348,6 +348,7 @@ The core boots with only `POSTGRES_URL`, `REDIS_URL` and the JWT/crypto secrets.
 | :--- | :--- | :--- | :--- |
 | `POST` | `/internal/workspaces` | `{ "externalRef": string, "name": string }` | `201 { coreWorkspaceId, externalRef, apiKey, createdAt }`. `apiKey` is a live workspace key (`kmq_live_...`), shown once. `409` if `externalRef` exists. |
 | `PATCH` | `/internal/workspaces/:id/status` | `{ "isSuspended": boolean, "reason"?: string }` | `200 { coreWorkspaceId, isSuspended, suspendedReason, updatedAt }` |
+| `PATCH` | `/internal/workspaces/:id/plan` | `{ "plan": "FREE" \| "PRO", "retentionDays"?: number }` | `200 { coreWorkspaceId, retentionDays }`. Defaults: `FREE` 7, `PRO` 30. Workspaces created through this API start at 7. |
 | `GET` | `/internal/workspaces/:id/metrics` | — | `200 { coreWorkspaceId, totalDeliveriesCurrentMonth, failedDeliveriesCurrentMonth, activeEndpoints }` (deliveries created since the start of the current UTC month; bounded by `RETENTION_DAYS`) |
 | `DELETE` | `/internal/workspaces/:id` | — | `204`. Cascades to all workspace data and purges the key and state caches. |
 
@@ -408,7 +409,7 @@ Inbound sources answer `429` with `Retry-After` in the same format (`detail`: `I
 2. **Retry with jittered backoff.** Up to `5` attempts on `10s -> 1m -> 5m -> 30m -> 2h` with ±10% jitter. `429`, `5xx`, timeouts and network errors retry; other `4xx` responses are fatal.
 3. **Dead Letter Queue.** Deliveries that exhaust their attempts or fail fatally are also enqueued on `deliveries-dlq` for inspection and can be re-run with `POST /v1/deliveries/:id/replay`.
 4. **Crash recovery.** If a worker dies mid-job, BullMQ marks the job stalled and another worker picks it up.
-5. **Outbox Sweeper.** The event and its `PENDING` deliveries are committed before the jobs are enqueued, so a crash or Redis outage in between could leave a row without a job. A repeatable job (`outbox-sweeper-cron`, every `60s`, on the `outbox-sweeper` queue) scans for `PENDING` deliveries older than `30s` (oldest first, at most `200` per tick) and re-enqueues them with `jobId = delivery.id`, so BullMQ ignores any delivery that already has a job. Rows in `SCHEDULED` or `PAUSED` status are not swept.
+5. **Outbox Sweeper.** A repeatable job (every 60s) re-enqueues rows that have no live BullMQ job: stale `PENDING`, overdue `SCHEDULED`/`RETRYING`, and `PROCESSING` older than 5 minutes. Every delivery uses `jobId = delivery.id`, and a worker must atomically claim the row (`PROCESSING`) before sending.
 
 **Consumer-side idempotency.** Delivery is at-least-once, so a receiver can see the same delivery more than once (retries, stalled-job recovery, sweeper re-enqueues, replays). Every webhook request carries stable IDs next to the signature:
 

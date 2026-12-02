@@ -1,14 +1,9 @@
 import { Injectable } from '@nestjs/common';
-import { performance } from 'node:perf_hooks';
+import { PinnedHttpClient } from '../../../common/security/pinned-http.client.js';
+import { SsrfGuard } from '../../../common/security/ssrf-guard.js';
 import { IntegrationChannel, IntegrationProvider } from '../../../generated/prisma/enums.js';
+import { ProviderConfigurationError } from '../errors/provider-delivery.error.js';
 import {
-  isRetryableStatusCode,
-  ProviderConfigurationError,
-  ProviderDeliveryError,
-  redactSecretsFromText,
-} from '../errors/provider-delivery.error.js';
-import {
-  DEFAULT_PROVIDER_TIMEOUT_MS,
   NotificationProvider,
   type ProviderSendRequest,
   type ProviderSendResult,
@@ -18,6 +13,7 @@ import {
   parseTelegramCredentials,
   type ProviderCredentials,
 } from '../schemas/provider-credentials.schema.js';
+import { sendPinnedProviderRequest } from './pinned-provider-request.js';
 
 const DEFAULT_TELEGRAM_BASE_URL = 'https://api.telegram.org' as const;
 
@@ -25,6 +21,15 @@ const DEFAULT_TELEGRAM_BASE_URL = 'https://api.telegram.org' as const;
 export class TelegramAdapter extends NotificationProvider {
   override readonly provider = IntegrationProvider.TELEGRAM_BOT;
   override readonly channel = IntegrationChannel.TELEGRAM;
+
+  readonly #ssrfGuard: SsrfGuard;
+  readonly #httpClient: PinnedHttpClient;
+
+  constructor(ssrfGuard: SsrfGuard, httpClient: PinnedHttpClient) {
+    super();
+    this.#ssrfGuard = ssrfGuard;
+    this.#httpClient = httpClient;
+  }
 
   override async send(request: ProviderSendRequest): Promise<ProviderSendResult> {
     const credentials = parseTelegramCredentials(request.credentials);
@@ -96,50 +101,15 @@ export class TelegramAdapter extends NotificationProvider {
 
   async #executeTelegramRequest(
     endpoint: string,
-    init: Omit<RequestInit, 'signal'>,
+    init: { method: 'GET' | 'POST'; headers?: Record<string, string>; body?: string },
     botToken: string,
   ): Promise<ProviderSendResult> {
-    const startedAt = performance.now();
-
-    let response: Response;
-    try {
-      response = await fetch(endpoint, {
-        ...init,
-        signal: AbortSignal.timeout(DEFAULT_PROVIDER_TIMEOUT_MS),
-      });
-    } catch (error: unknown) {
-      const durationMs = Math.round(performance.now() - startedAt);
-      const rawMessage = error instanceof Error ? error.message : 'Telegram Bot API network error';
-      throw new ProviderDeliveryError({
-        provider: this.provider,
-        message: redactSecretsFromText(`Telegram request failed: ${rawMessage}`, [botToken]),
-        retryable: true,
-        statusCode: null,
-        responseBody: null,
-        durationMs,
-        cause: error,
-      });
-    }
-
-    const responseBody = await response.text();
-    const durationMs = Math.round(performance.now() - startedAt);
-
-    if (!response.ok) {
-      throw new ProviderDeliveryError({
-        provider: this.provider,
-        message: `Telegram Bot API responded with HTTP ${response.status}`,
-        retryable: isRetryableStatusCode(response.status),
-        statusCode: response.status,
-        responseBody: redactSecretsFromText(responseBody, [botToken]),
-        durationMs,
-      });
-    }
-
-    return {
+    return sendPinnedProviderRequest(this.#ssrfGuard, this.#httpClient, {
       provider: this.provider,
-      statusCode: response.status,
-      responseBody,
-      durationMs,
-    };
+      label: 'Telegram Bot API',
+      endpoint,
+      ...init,
+      secret: botToken,
+    });
   }
 }

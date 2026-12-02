@@ -24,6 +24,7 @@ export interface DeliveriesByStatusCounts {
   readonly DELIVERED: number;
   readonly FAILED: number;
   readonly RETRYING: number;
+  readonly PROCESSING: number;
   readonly PENDING: number;
   readonly SCHEDULED: number;
   readonly PAUSED: number;
@@ -119,6 +120,7 @@ function parseCachedAnalyticsSummary(raw: string): AnalyticsSummaryData | null {
         DELIVERED: Number(counts['DELIVERED'] ?? 0),
         FAILED: Number(counts['FAILED'] ?? 0),
         RETRYING: Number(counts['RETRYING'] ?? 0),
+        PROCESSING: Number(counts['PROCESSING'] ?? 0),
         PENDING: Number(counts['PENDING'] ?? 0),
         SCHEDULED: Number(counts['SCHEDULED'] ?? 0),
         PAUSED: Number(counts['PAUSED'] ?? 0),
@@ -256,6 +258,7 @@ export class AnalyticsService {
       [DeliveryStatus.DELIVERED]: 0,
       [DeliveryStatus.FAILED]: 0,
       [DeliveryStatus.RETRYING]: 0,
+      [DeliveryStatus.PROCESSING]: 0,
       [DeliveryStatus.PENDING]: 0,
       [DeliveryStatus.SCHEDULED]: 0,
       [DeliveryStatus.PAUSED]: 0,
