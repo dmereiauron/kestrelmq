@@ -40,6 +40,7 @@ async function bootstrap(): Promise<void> {
     ],
   });
 
+  app.useBodyParser('json', { limit: '256kb' });
   app.use(cookieParser());
   app.enableShutdownHooks();
   app.setGlobalPrefix('v1', {
@@ -49,7 +50,7 @@ async function bootstrap(): Promise<void> {
 
   const port = configService.get('PORT', { infer: true });
 
-  await app.listen(port);
+  await app.listen(port, '0.0.0.0');
 }
 
 void bootstrap();
