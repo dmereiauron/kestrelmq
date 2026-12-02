@@ -13,8 +13,23 @@ KestrelMQ decouples outbound notifications (Webhooks, Email via Mailgun, Telegra
 
 ---
 
+## Self-Host in 5 Minutes
+
+Requires Docker with Compose v2, `openssl`, `curl` and `git`.
+
+```bash
+git clone https://github.com/dmereiauron/kestrelmq.git
+cd kestrelmq
+./scripts/selfhost-up.sh
+```
+
+This generates `.env.selfhost`, starts PostgreSQL, Redis, migrations, API, worker and dashboard, then prints the dashboard URL (<http://localhost:3000>; API on `:8080`). Variables, HTTPS reverse proxy and upgrades: [docs/SELF_HOSTING.md](docs/SELF_HOSTING.md).
+
+---
+
 ## Table of Contents
 
+- [Self-Host in 5 Minutes](#self-host-in-5-minutes)
 - [Core Capabilities](#core-capabilities)
 - [Architecture Overview](#architecture-overview)
 - [Technology Stack](#technology-stack)

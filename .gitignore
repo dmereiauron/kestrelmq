@@ -3,6 +3,7 @@ dist/
 .env
 .env.*
 !.env.example
+!.env.selfhost.example
 .DS_Store
 coverage/
 src/generated/

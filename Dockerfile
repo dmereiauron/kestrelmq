@@ -25,6 +25,15 @@ COPY sdk ./sdk
 RUN npm run build && npm run sdk:build && npm prune --omit=dev
 
 # -----------------------------------------------------------------------------
+# One-off migration runner (`--target migrator`): the runtime image has no prisma CLI
+# -----------------------------------------------------------------------------
+FROM deps AS migrator
+COPY prisma.config.ts ./
+COPY prisma ./prisma
+USER node
+CMD ["npx", "prisma", "migrate", "deploy"]
+
+# -----------------------------------------------------------------------------
 # Stage 3: Hardened non-root production runtime (API & Worker entrypoints)
 # -----------------------------------------------------------------------------
 FROM node:${NODE_VERSION} AS runner
