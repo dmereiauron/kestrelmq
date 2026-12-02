@@ -33,6 +33,7 @@ describe('@kestrelmq/sdk — KestrelClient & KestrelApiError', () => {
           DELIVERED: 5,
           FAILED: 0,
           RETRYING: 0,
+          PROCESSING: 0,
           PENDING: 0,
           SCHEDULED: 0,
           PAUSED: 0,
