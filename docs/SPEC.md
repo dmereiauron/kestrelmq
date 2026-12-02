@@ -101,6 +101,7 @@ Consecutive terminal, `5xx` and timeout/network delivery failures per outbound i
    - `created_at` (TIMESTAMP), `updated_at` (TIMESTAMP)
 
 2. **`workspaces`** — Isolated multi-tenant workspaces.
+   - `alert_webhook_url` (nullable text) and `dlq_alerts_enabled` (boolean, default `true`): operator alerts. A dead-lettered delivery queues one alert per workspace + event name per 5 minutes on the `alerts` queue; Slack, Discord and Telegram URLs get native payloads, any other URL gets signed JSON. The control plane uses `PATCH /internal/workspaces/:id` and `POST /internal/workspaces/:id/alerts`.
    - `id` (UUID, PK)
    - `name` (VARCHAR)
    - `slug` (VARCHAR, UNIQUE)
@@ -264,7 +265,8 @@ Consecutive terminal, `5xx` and timeout/network delivery failures per outbound i
 | `POST` | `/v1/workspaces` | Access JWT | Create a new workspace | `201, 400, 401, 409` |
 | `PATCH` | `/v1/integrations/:id` | Access JWT (`OWNER, ADMIN`) | Update integration (webhook URL SSRF-validated) | `200, 404, 422` |
 | `GET` | `/v1/workspaces/:id` | Access JWT (`OWNER, ADMIN, VIEWER`) | Get workspace with effective limits (`rateLimitPerMinute` from `RATE_LIMIT_MAX`, `retentionDays` from the workspace, else `RETENTION_DAYS`) | `200, 403, 404` |
-| `PATCH` | `/v1/workspaces/:id` | Access JWT (`OWNER, ADMIN`) | Update workspace `name` | `200, 400, 403, 404` |
+| `PATCH` | `/v1/workspaces/:id` | Access JWT (`OWNER, ADMIN`) | Update workspace `name`, `alertWebhookUrl` (SSRF-validated; `null` removes) and `dlqAlertsEnabled` | `200, 400, 403, 404` |
+| `POST` | `/v1/workspaces/:id/alerts/test` | Access JWT (`OWNER, ADMIN`) | Queue a test message to the saved alert webhook | `202, 400, 403, 404, 429` |
 | `GET` | `/v1/workspaces/:id/members` | Access JWT (`OWNER, ADMIN, VIEWER`) | List members: `id` (membership UUID), `workspaceId`, `userId`, `email`, `fullName`, `role`, `createdAt` | `200, 403` |
 | `POST` | `/v1/workspaces/:id/members` | Access JWT (`OWNER, ADMIN`) | Add member to workspace | `201, 403, 404, 409` |
 | `PATCH` | `/v1/workspaces/:id/members/:memberId` | Access JWT (`OWNER, ADMIN`) | Change member role; only `OWNER` may change/grant `OWNER`; demoting the sole `OWNER` is rejected (`403`, code `SOLE_OWNER_DEMOTION_FORBIDDEN`) | `200, 400, 403, 404` |

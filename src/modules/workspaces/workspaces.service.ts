@@ -10,6 +10,9 @@ import { randomBytes } from 'node:crypto';
 import { CryptoService } from '../../common/crypto/crypto.service.js';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import { RedisService } from '../../common/redis/redis.service.js';
+import { SsrfGuard } from '../../common/security/ssrf-guard.js';
+import { AlertsService } from '../alerts/alerts.service.js';
+import { normalizeAlertWebhookUrl } from '../alerts/alert-url.js';
 import type { EnvConfig } from '../../config/env.validation.js';
 import type { Prisma } from '../../generated/prisma/client.js';
 import { WorkspaceRole } from '../../generated/prisma/enums.js';
@@ -29,6 +32,9 @@ export interface WorkspaceResponse {
   readonly retentionDays: number;
   readonly createdAt: Date;
   readonly updatedAt: Date;
+  /** Only returned to OWNER/ADMIN: the URL itself is a credential. */
+  readonly alertWebhookUrl?: string | null;
+  readonly dlqAlertsEnabled?: boolean;
 }
 
 export interface CreatedWorkspaceResponse extends WorkspaceResponse {
@@ -43,6 +49,8 @@ interface WorkspaceRecord {
   readonly createdAt: Date;
   readonly updatedAt: Date;
   readonly retentionDays: number | null;
+  readonly alertWebhookUrl?: string | null;
+  readonly dlqAlertsEnabled?: boolean;
 }
 
 const WORKSPACE_RECORD_SELECT = {
@@ -52,6 +60,8 @@ const WORKSPACE_RECORD_SELECT = {
   createdAt: true,
   updatedAt: true,
   retentionDays: true,
+  alertWebhookUrl: true,
+  dlqAlertsEnabled: true,
 } as const;
 
 export interface WorkspaceMemberResponse {
@@ -111,13 +121,19 @@ export class WorkspacesService {
   readonly #rateLimitPerMinute: number;
   readonly #retentionDays: number;
   readonly #defaultGraceHours: number;
+  readonly #ssrfGuard: SsrfGuard;
+  readonly #alertsService: AlertsService;
 
   constructor(
     prismaService: PrismaService,
     cryptoService: CryptoService,
     redisService: RedisService,
     configService: ConfigService<EnvConfig, true>,
+    ssrfGuard: SsrfGuard,
+    alertsService: AlertsService,
   ) {
+    this.#ssrfGuard = ssrfGuard;
+    this.#alertsService = alertsService;
     this.#prismaService = prismaService;
     this.#cryptoService = cryptoService;
     this.#redisService = redisService;
@@ -132,7 +148,10 @@ export class WorkspacesService {
     this.#defaultGraceHours = configService.get('SECRET_ROTATION_GRACE_HOURS', { infer: true }) ?? 24;
   }
 
-  async getWorkspace(workspaceId: string): Promise<WorkspaceResponse> {
+  async getWorkspace(
+    workspaceId: string,
+    options: { readonly includeAlerts?: boolean } = {},
+  ): Promise<WorkspaceResponse> {
     const workspace = await this.#prismaService.workspace.findUnique({
       where: { id: workspaceId },
       select: WORKSPACE_RECORD_SELECT,
@@ -142,10 +161,17 @@ export class WorkspacesService {
       throw new NotFoundException('Workspace not found');
     }
 
-    return this.#toWorkspaceResponse(workspace);
+    const response = this.#toWorkspaceResponse(workspace);
+    return options.includeAlerts ? { ...response, ...this.#alertSettings(workspace) } : response;
   }
 
-  /** Updates the workspace name. */
+  /** Sends a test message to the saved alert destination (queued; at most one per 10 seconds). */
+  async sendTestAlert(workspaceId: string): Promise<{ readonly queued: true }> {
+    await this.#alertsService.enqueueTestAlert(workspaceId);
+    return { queued: true };
+  }
+
+  /** Updates the workspace name and alert settings. */
   async updateWorkspace(workspaceId: string, dto: UpdateWorkspaceDto): Promise<WorkspaceResponse> {
     const existing = await this.#prismaService.workspace.findUnique({
       where: { id: workspaceId },
@@ -156,17 +182,27 @@ export class WorkspacesService {
       throw new NotFoundException('Workspace not found');
     }
 
-    if (dto.name === undefined) {
-      return this.#toWorkspaceResponse(existing);
+    const data: Prisma.WorkspaceUpdateInput = {
+      ...(dto.name !== undefined ? { name: dto.name.trim() } : {}),
+      ...(dto.alertWebhookUrl !== undefined
+        ? {
+            alertWebhookUrl: await normalizeAlertWebhookUrl(this.#ssrfGuard, dto.alertWebhookUrl),
+          }
+        : {}),
+      ...(dto.dlqAlertsEnabled !== undefined ? { dlqAlertsEnabled: dto.dlqAlertsEnabled } : {}),
+    };
+
+    if (Object.keys(data).length === 0) {
+      return { ...this.#toWorkspaceResponse(existing), ...this.#alertSettings(existing) };
     }
 
     const updated = await this.#prismaService.workspace.update({
       where: { id: existing.id },
-      data: { name: dto.name.trim() },
+      data,
       select: WORKSPACE_RECORD_SELECT,
     });
 
-    return this.#toWorkspaceResponse(updated);
+    return { ...this.#toWorkspaceResponse(updated), ...this.#alertSettings(updated) };
   }
 
   async createWorkspace(
@@ -430,6 +466,13 @@ export class WorkspacesService {
     });
 
     return updated;
+  }
+
+  #alertSettings(workspace: WorkspaceRecord) {
+    return {
+      alertWebhookUrl: workspace.alertWebhookUrl ?? null,
+      dlqAlertsEnabled: workspace.dlqAlertsEnabled ?? true,
+    };
   }
 
   #toWorkspaceResponse(workspace: WorkspaceRecord): WorkspaceResponse {

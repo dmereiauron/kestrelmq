@@ -4,6 +4,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CryptoService } from '../../common/crypto/crypto.service.js';
 import type { PrismaService } from '../../common/prisma/prisma.service.js';
+import type { SsrfGuard } from '../../common/security/ssrf-guard.js';
+import type { AlertsService } from '../alerts/alerts.service.js';
 import type { RedisService } from '../../common/redis/redis.service.js';
 import type { EnvConfig } from '../../config/env.validation.js';
 import { WorkspaceRole } from '../../generated/prisma/enums.js';
@@ -48,6 +50,8 @@ describe('WorkspacesService.updateMemberRole sole-owner guard', () => {
       new CryptoService(configService),
       {} as unknown as RedisService,
       configService,
+      {} as unknown as SsrfGuard,
+      {} as unknown as AlertsService,
     );
   });
 
@@ -168,6 +172,8 @@ describe('WorkspacesService.listMembers', () => {
       new CryptoService(configService),
       {} as unknown as RedisService,
       configService,
+      {} as unknown as SsrfGuard,
+      {} as unknown as AlertsService,
     );
 
     const result = await service.listMembers(workspaceId);

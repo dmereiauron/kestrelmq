@@ -1536,4 +1536,54 @@ describe('KestrelMQ End-to-End Integration Suite (Testcontainers)', () => {
     expect(await env.prisma.delivery.count({ where: { workspaceId: freeId } })).toBe(0);
     expect(await env.prisma.delivery.count({ where: { workspaceId: proId } })).toBe(2);
   });
+
+  it('Flow 11: dead-lettered deliveries send one signed, debounced alert to the saved webhook', async () => {
+    const admin = { 'x-internal-secret': E2E_CORE_ADMIN_SECRET };
+    const created = await httpJson<{ coreWorkspaceId: string }>(env.apiBaseUrl, '/internal/workspaces', {
+      method: 'POST',
+      json: { externalRef: `org_${randomUUID()}`, name: 'Alert Tenant' },
+      headers: admin,
+    });
+    const id = created.body.coreWorkspaceId;
+    env.sink.clearRequests('/sink/alerts');
+
+    const saved = await httpJson<{ alertWebhookUrl: string }>(env.apiBaseUrl, `/internal/workspaces/${id}`, {
+      method: 'PATCH',
+      json: { alertWebhookUrl: env.sink.urlFor('/sink/alerts') },
+      headers: admin,
+    });
+    expect(saved.status).toBe(200);
+
+    // Two deliveries with no integration fail terminally; the same event name alerts once.
+    const { OutboxSweeperProcessor } = await import('../src/modules/worker/outbox-sweeper.processor.js');
+    const ids: string[] = [];
+    for (let i = 0; i < 2; i += 1) {
+      const event = await env.prisma.event.create({
+        data: { workspaceId: id, eventName: 'alert.probe', direction: 'OUTBOUND', payload: {}, recipient: {} },
+      });
+      const delivery = await env.prisma.delivery.create({
+        data: { workspaceId: id, eventId: event.id, status: 'PENDING' },
+      });
+      ids.push(delivery.id);
+    }
+    await env.workerContext
+      .get(OutboxSweeperProcessor)
+      .process({ data: { nowMs: Date.now() + 10 * 60_000 } } as never);
+    await pollUntil(
+      () => env.prisma.delivery.findMany({ where: { id: { in: ids } } }),
+      (rows) => rows.every((row) => row.status === 'FAILED'),
+      { description: 'deliveries dead-lettered' },
+    );
+
+    await env.sink.waitForRequests('/sink/alerts', 1);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const requests = env.sink.getRequests('/sink/alerts');
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.parsedJson).toMatchObject({
+      type: 'dlq.threshold',
+      workspaceId: id,
+      eventName: 'alert.probe',
+    });
+    expect(requests[0]?.headers['x-kestrelmq-signature']).toMatch(/^v1=/);
+  });
 });

@@ -8,6 +8,8 @@ import type { PrismaService } from '../../common/prisma/prisma.service.js';
 import type { RedisService } from '../../common/redis/redis.service.js';
 import type { WorkspaceStateService } from '../../common/workspace/workspace-state.service.js';
 import { DeliveryStatus } from '../../generated/prisma/enums.js';
+import type { SsrfGuard } from '../../common/security/ssrf-guard.js';
+import type { AlertsService } from '../alerts/alerts.service.js';
 import { InternalAdminController } from './internal-admin.controller.js';
 import { InternalAdminService, startOfUtcMonth } from './internal-admin.service.js';
 
@@ -65,6 +67,8 @@ describe('InternalAdminService / InternalAdminController', () => {
       {
         get: (key: string) => ({ JWT_ACCESS_SECRET: 'a'.repeat(32), JWT_ACCESS_TTL_SEC: 900 })[key],
       } as unknown as ConfigService<never, true>,
+      {} as unknown as SsrfGuard,
+      {} as unknown as AlertsService,
     );
     controller = new InternalAdminController(service);
   });

@@ -13,6 +13,8 @@ import { CryptoService } from '../../common/crypto/crypto.service.js';
 import type { AuthenticatedRequest } from '../../common/interfaces/authenticated-request.interface.js';
 import type { PrismaService } from '../../common/prisma/prisma.service.js';
 import type { RedisService } from '../../common/redis/redis.service.js';
+import { type SsrfGuard, SsrfViolationError } from '../../common/security/ssrf-guard.js';
+import type { AlertsService } from '../alerts/alerts.service.js';
 import type { EnvConfig } from '../../config/env.validation.js';
 import { WorkspaceRole } from '../../generated/prisma/enums.js';
 import { AddWorkspaceMemberDto } from './dto/add-workspace-member.dto.js';
@@ -33,6 +35,7 @@ describe('WorkspacesService & WorkspacesController', () => {
   let memberCreateMock: ReturnType<typeof vi.fn>;
   let apiKeyCreateMock: ReturnType<typeof vi.fn>;
   let redisDelMock: ReturnType<typeof vi.fn>;
+  const resolveAlertTargetMock = vi.fn();
   let prismaService: PrismaService;
   let service: WorkspacesService;
   let controller: WorkspacesController;
@@ -50,7 +53,14 @@ describe('WorkspacesService & WorkspacesController', () => {
       get: (key: string) => config[key],
     } as unknown as ConfigService<EnvConfig, true>;
     const redisService = { del: redisDelMock } as unknown as RedisService;
-    return new WorkspacesService(prismaService, cryptoService, redisService, configService);
+    return new WorkspacesService(
+      prismaService,
+      cryptoService,
+      redisService,
+      configService,
+      { resolveAndValidate: resolveAlertTargetMock } as unknown as SsrfGuard,
+      {} as unknown as AlertsService,
+    );
   };
 
   beforeEach(() => {
@@ -400,6 +410,34 @@ describe('WorkspacesService & WorkspacesController', () => {
       workspaceFindUniqueMock.mockResolvedValueOnce(null);
       await expect(service.updateWorkspace(wsId, { name: 'X1' })).rejects.toThrow(
         NotFoundException,
+      );
+    });
+
+    it('SSRF-validates the alert URL before saving it, and clears it without a lookup', async () => {
+      const record = {
+        id: wsId,
+        name: 'Acme',
+        slug: 'acme',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        retentionDays: null,
+      };
+      workspaceFindUniqueMock.mockResolvedValue(record);
+      workspaceUpdateMock.mockResolvedValue(record);
+
+      resolveAlertTargetMock.mockRejectedValueOnce(
+        new SsrfViolationError('BLOCKED_ADDRESS', 'blocked'),
+      );
+      await expect(
+        service.updateWorkspace(wsId, { alertWebhookUrl: 'http://169.254.169.254/' }),
+      ).rejects.toThrow(BadRequestException);
+      expect(workspaceUpdateMock).not.toHaveBeenCalled();
+
+      resolveAlertTargetMock.mockClear();
+      await service.updateWorkspace(wsId, { alertWebhookUrl: '' });
+      expect(resolveAlertTargetMock).not.toHaveBeenCalled();
+      expect(workspaceUpdateMock).toHaveBeenCalledWith(
+        expect.objectContaining({ data: { alertWebhookUrl: null } }),
       );
     });
 

@@ -14,9 +14,12 @@ import {
 import { ApiExcludeController } from '@nestjs/swagger';
 import { CreateInternalSessionDto } from './dto/create-internal-session.dto.js';
 import { CreateInternalWorkspaceDto } from './dto/create-internal-workspace.dto.js';
+import { SendWorkspaceAlertDto } from './dto/send-workspace-alert.dto.js';
+import { UpdateWorkspaceAlertsDto } from './dto/update-workspace-alerts.dto.js';
 import { UpdateWorkspacePlanDto } from './dto/update-workspace-plan.dto.js';
 import { UpdateWorkspaceStatusDto } from './dto/update-workspace-status.dto.js';
 import {
+  type InternalWorkspaceAlertsResponse,
   type InternalWorkspaceCreatedResponse,
   type InternalWorkspaceMetricsResponse,
   type InternalWorkspacePlanResponse,
@@ -55,6 +58,23 @@ export class InternalAdminController {
     @Body() dto: CreateInternalSessionDto,
   ): Promise<InternalWorkspaceSessionResponse> {
     return this.#internalAdminService.createSession(workspaceId, dto);
+  }
+
+  @Patch(':id')
+  async updateAlerts(
+    @Param('id', ParseUUIDPipe) workspaceId: string,
+    @Body() dto: UpdateWorkspaceAlertsDto,
+  ): Promise<InternalWorkspaceAlertsResponse> {
+    return this.#internalAdminService.updateAlerts(workspaceId, dto);
+  }
+
+  @Post(':id/alerts')
+  @HttpCode(HttpStatus.ACCEPTED)
+  async sendAlert(
+    @Param('id', ParseUUIDPipe) workspaceId: string,
+    @Body() dto: SendWorkspaceAlertDto,
+  ): Promise<{ readonly queued: true }> {
+    return this.#internalAdminService.sendAlert(workspaceId, dto);
   }
 
   @Patch(':id/status')

@@ -8,6 +8,8 @@ const SENSITIVE_KEY_TOKENS = [
   'token',
   'secret',
   'privatekey',
+  // Alert destinations embed bearer tokens in their path or query.
+  'alertwebhookurl',
 ] as const;
 
 export interface MaskSensitiveOptions {

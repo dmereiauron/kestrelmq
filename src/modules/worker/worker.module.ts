@@ -7,6 +7,8 @@ import { QueueModule } from '../../common/queue/queue.module.js';
 import { RedisModule } from '../../common/redis/redis.module.js';
 import { SecurityModule } from '../../common/security/security.module.js';
 import { validateEnv } from '../../config/env.validation.js';
+import { AlertProcessor } from '../alerts/alert.processor.js';
+import { AlertsModule } from '../alerts/alerts.module.js';
 import { IntegrationsModule } from '../integrations/integrations.module.js';
 import { ProvidersModule } from '../providers/providers.module.js';
 import { RulesModule } from '../rules/rules.module.js';
@@ -36,8 +38,9 @@ import { RetentionProcessor } from './retention.processor.js';
     TemplatesModule,
     RulesModule,
     UsageReporterModule,
+    AlertsModule,
   ],
-  providers: [DeliveryProcessor, RetentionProcessor, OutboxSweeperProcessor],
-  exports: [DeliveryProcessor, RetentionProcessor, OutboxSweeperProcessor],
+  providers: [DeliveryProcessor, RetentionProcessor, OutboxSweeperProcessor, AlertProcessor],
+  exports: [DeliveryProcessor, RetentionProcessor, OutboxSweeperProcessor, AlertProcessor],
 })
 export class WorkerModule {}

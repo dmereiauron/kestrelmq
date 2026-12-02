@@ -31,7 +31,10 @@ import type { ProviderFactory } from '../providers/provider.factory.js';
 import { RulesService } from '../rules/rules.service.js';
 import { TemplatesService } from '../templates/templates.service.js';
 import type { UsageReporterService } from '../usage-reporter/usage-reporter.service.js';
+import type { AlertsService } from '../alerts/alerts.service.js';
 import { DeliveryProcessor } from './delivery.processor.js';
+
+const dlqAlertMock = vi.fn().mockResolvedValue(undefined);
 
 function makeJob(
   data: DeliveryJobPayload,
@@ -72,6 +75,7 @@ describe('DeliveryProcessor (@Processor("deliveries"))', () => {
   let processor: DeliveryProcessor;
 
   beforeEach(() => {
+    dlqAlertMock.mockClear();
     deliveryFindUniqueMock = vi.fn();
     decryptSecretMock = vi.fn();
     breakerFailureMock = vi.fn().mockResolvedValue(false);
@@ -143,6 +147,7 @@ describe('DeliveryProcessor (@Processor("deliveries"))', () => {
         reset: breakerResetMock,
       } as unknown as CircuitBreakerService,
       { recordDelivery: recordUsageMock } as unknown as UsageReporterService,
+      { enqueueDlqAlert: dlqAlertMock } as unknown as AlertsService,
     );
   });
 
@@ -417,7 +422,11 @@ describe('DeliveryProcessor (@Processor("deliveries"))', () => {
       status: DeliveryStatus.PENDING,
       attemptCount: 0,
       maxAttempts: 5,
-      workspace: { webhookSigningSecret: signingSecret },
+      workspace: {
+        webhookSigningSecret: signingSecret,
+        alertWebhookUrl: 'https://hooks.slack.com/services/x',
+        dlqAlertsEnabled: true,
+      },
       event: {
         id: eventId,
         eventName: 'order.paid',
@@ -471,6 +480,7 @@ describe('DeliveryProcessor (@Processor("deliveries"))', () => {
       }),
     });
     expect(dlqAddMock).not.toHaveBeenCalled();
+    expect(dlqAlertMock).not.toHaveBeenCalled();
 
     // Attempt 5 of 5 (exhausted) -> FAILED + nextRetryAt: null + enqueued to DLQ
     deliveryFindUniqueMock.mockResolvedValueOnce({
@@ -493,6 +503,12 @@ describe('DeliveryProcessor (@Processor("deliveries"))', () => {
       },
     });
     expect(dlqAddMock).toHaveBeenCalledOnce();
+    expect(dlqAlertMock).toHaveBeenCalledExactlyOnceWith({
+      workspaceId,
+      deliveryId,
+      eventName: 'order.paid',
+      error: 'Webhook endpoint responded with HTTP 503',
+    });
   });
 
   it('immediately fails with UnrecoverableError on fatal 4xx, BYOT TemplateResolutionError, or ProviderConfigurationError', async () => {

@@ -113,6 +113,9 @@ model Workspace {
   /// Outgoing signing secret (AES-256-GCM packed Base64) kept valid during the rotation grace window.
   previousSigningSecretEncrypted String?       @map("previous_signing_secret_encrypted") @db.Text
   previousSigningSecretExpiresAt DateTime?     @map("previous_signing_secret_expires_at")
+  /// Operator alert destination (Slack, Discord, Telegram or any HTTP endpoint); null disables alerts.
+  alertWebhookUrl                String?       @map("alert_webhook_url") @db.Text
+  dlqAlertsEnabled               Boolean       @default(true) @map("dlq_alerts_enabled")
   createdAt                      DateTime      @default(now()) @map("created_at")
   updatedAt                      DateTime      @updatedAt @map("updated_at")
 
