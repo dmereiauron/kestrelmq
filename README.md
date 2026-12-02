@@ -11,6 +11,8 @@
 
 KestrelMQ decouples outbound notifications (Webhooks, Email via Mailgun, Telegram Bot API) and inbound third-party webhooks (Stripe, Shopify, GitHub, Custom HMAC) from primary application backends with transactional persistence, BullMQ exponential backoff retries, cryptographic secret storage, and zero-downtime deployment buffering.
 
+**[Self-Host in 5 Minutes](#self-host-in-5-minutes)** · **[Live Cloud](https://app.kestrelmq.dev)** · **[Engineering Blog](https://kestrelmq.dev/blog)** · **[API Collection](docs/api-collection/)** · **[Contributing](CONTRIBUTING.md)**
+
 ---
 
 ## Self-Host in 5 Minutes
@@ -30,6 +32,7 @@ This generates `.env.selfhost`, starts PostgreSQL, Redis, migrations, API, worke
 ## Table of Contents
 
 - [Self-Host in 5 Minutes](#self-host-in-5-minutes)
+- [Send Your First Event](#send-your-first-event)
 - [Core Capabilities](#core-capabilities)
 - [Architecture Overview](#architecture-overview)
 - [Technology Stack](#technology-stack)
@@ -48,8 +51,111 @@ This generates `.env.selfhost`, starts PostgreSQL, Redis, migrations, API, worke
 - [Bulk CSV Ingestion Format](#bulk-csv-ingestion-format)
 - [Interactive OpenAPI / Swagger Documentation](#interactive-openapi--swagger-documentation-docs)
 - [`@kestrelmq/sdk` Usage](#kestrelmqsdk-usage)
+- [Python SDK (`kestrelmq`)](#python-sdk-kestrelmq)
+- [API Collection (Postman / Bruno)](#api-collection-postman--bruno)
 - [MCP Server Integration](#mcp-server-integration-mcp)
 - [Testing & Verification Commands](#testing--verification-commands)
+- [Contributing](#contributing)
+
+---
+
+## Send Your First Event
+
+Every client needs a workspace API key (`kmq_live_...`). Create one in the dashboard, or follow [Zero to First Delivered Webhook](#zero-to-first-delivered-webhook-in-3-minutes). Point `KESTRELMQ_BASE_URL` at your instance (`http://localhost:8080` for the self-host bundle, `http://localhost:3000` in local development) and export the key:
+
+```bash
+export KESTRELMQ_BASE_URL=http://localhost:8080
+export KESTRELMQ_API_KEY=kmq_live_...
+```
+
+<details open>
+<summary><strong>TypeScript</strong> (<code>@kestrelmq/sdk</code>)</summary>
+
+```bash
+npm install @kestrelmq/sdk
+```
+
+```ts
+import { KestrelClient } from '@kestrelmq/sdk';
+
+const kestrel = new KestrelClient({
+  baseUrl: process.env.KESTRELMQ_BASE_URL!,
+  apiKey: process.env.KESTRELMQ_API_KEY!,
+});
+
+const receipt = await kestrel.events.send({
+  event: 'order.paid',
+  payload: { orderId: 'ord_9001', amount: 149.99 },
+  idempotencyKey: 'order-paid-ord_9001',
+});
+console.log(receipt.eventId, receipt.deliveryIds);
+```
+
+</details>
+
+<details>
+<summary><strong>Python</strong> (<code>kestrelmq</code>)</summary>
+
+```bash
+pip install kestrelmq
+```
+
+```python
+from kestrelmq import KestrelMQ
+
+with KestrelMQ() as kestrel:  # reads KESTRELMQ_API_KEY and KESTRELMQ_BASE_URL
+    receipt = kestrel.send_event(
+        "order.paid",
+        {"orderId": "ord_9001", "amount": 149.99},
+        idempotency_key="order-paid-ord_9001",
+    )
+    print(receipt["eventId"], receipt["deliveryIds"])
+```
+
+Async: `AsyncKestrelMQ` has the same API with `await`. See [Python SDK](#python-sdk-kestrelmq).
+
+</details>
+
+<details>
+<summary><strong>cURL</strong></summary>
+
+```bash
+curl -sS -X POST "$KESTRELMQ_BASE_URL/v1/events" \
+  -H "Authorization: Bearer $KESTRELMQ_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: order-paid-ord_9001' \
+  -d '{"event":"order.paid","payload":{"orderId":"ord_9001","amount":149.99}}'
+```
+
+Returns `202 Accepted` with `eventId` and `deliveryIds`. Repeating the request with the same `Idempotency-Key` returns the original event (`"idempotentReplay": true`).
+
+</details>
+
+<details>
+<summary><strong>Claude Code / Cursor</strong> (MCP)</summary>
+
+Claude Code:
+
+```bash
+claude mcp add --transport http kestrelmq "$KESTRELMQ_BASE_URL/mcp" --header "Authorization: Bearer $KESTRELMQ_API_KEY"
+```
+
+Cursor (`.cursor/mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "kestrelmq": {
+      "url": "http://localhost:8080/mcp",
+      "headers": { "Authorization": "Bearer ${env:KESTRELMQ_API_KEY}" }
+    }
+  }
+}
+```
+
+Then ask: *"Send an order.paid event for ord_9001 and show me its delivery attempts."* See [MCP Server Integration](#mcp-server-integration-mcp) for all tools.
+
+</details>
 
 ---
 
@@ -66,12 +172,45 @@ This generates `.env.selfhost`, starts PostgreSQL, Redis, migrations, API, worke
 - **Routing, Templating & Schema Contracts:** Wildcard (`order.*`, `*`) and prototype-safe JsonLogic rule evaluation, sandboxed Handlebars templates with Bring-Your-Own-Template (BYOT) fallback, Sample-to-Schema JSON Schema inference, and Ajv validation (`DISABLED`, `WARN`, `STRICT`).
 - **Inbound Webhook Gateway & Buffering:** Constant-time `rawBody` HMAC verification (`Stripe`, `Shopify`, `GitHub`, `Custom HMAC`), ingress/egress rate shaping, and `Pause` / `Resume` buffering during downstream deployments or migrations.
 - **High-Throughput Operations:** Backpressure-driven RFC 4180 streaming CSV bulk ingestion (`POST /v1/events/bulk`), zero-`OFFSET` keyset cursor pagination, Redis ZSET sliding-window rate limiting, 60s Cache-Aside analytics (`PERCENTILE_CONT(0.95)`), and daily retention cleanup.
-- **Typed SDK & OpenAPI Docs:** Zero-dependency `@kestrelmq/sdk` TypeScript client with RFC 9457 `KestrelApiError` parsing and interactive Swagger UI at `/docs`.
+- **Typed SDKs & OpenAPI Docs:** Zero-dependency `@kestrelmq/sdk` TypeScript client, the `kestrelmq` Python client (sync + async, `httpx`), RFC 9457 error parsing, a Postman/Bruno collection, and interactive Swagger UI at `/docs`.
 - **MCP Server for AI Agents:** Official `@nestjs/mcp` Streamable HTTP server at `/mcp`. It exposes six tenant-isolated tools and two discovery resources to Claude Code, Cursor, and other MCP clients, authenticated with workspace API keys.
 
 ---
 
 ## Architecture Overview
+
+### Delivery Pipeline
+
+Every event takes the same path from ingestion to a terminal state:
+
+```mermaid
+flowchart LR
+  Ingest["Ingest\nPOST /v1/events\n/v1/inbound/:slug · /mcp"]
+  Outbox[("Postgres Outbox\nevent + deliveries\none transaction")]
+  Queue[["BullMQ\ndeliveries queue\n(Redis)"]]
+  Worker["SSRF-Pinned Worker\nresolve → block private IPs\n→ pin IP → HMAC-sign"]
+  Target(["Destination\nWebhook · Mailgun · Telegram"])
+  DLQ[["DLQ\ndeliveries-dlq"]]
+  Sweeper["Outbox Sweeper\n(every 60s)"]
+
+  Ingest -->|"202 Accepted"| Outbox
+  Outbox -->|"enqueue after commit"| Queue
+  Sweeper -.->|"re-enqueue stale PENDING"| Queue
+  Outbox -.-> Sweeper
+  Queue --> Worker
+  Worker -->|"2xx → DELIVERED"| Target
+  Worker -->|"429 / 5xx / network\nbackoff 10s → 2h"| Queue
+  Worker -->|"fatal 4xx or 5 attempts\n→ FAILED"| DLQ
+  DLQ -.->|"manual replay"| Queue
+```
+
+1. **Ingest:** the API gateway validates the request, applies idempotency and rate limits, and makes no outbound calls.
+2. **Postgres outbox:** the event and one delivery row per matching routing rule are written in a single transaction, so an accepted event is never lost.
+3. **BullMQ:** jobs are enqueued after commit (`jobId = delivery.id`). The outbox sweeper re-enqueues any `PENDING` delivery older than 30 seconds, covering a crash between commit and enqueue.
+4. **SSRF-pinned worker:** the isolated worker resolves the destination, rejects private and reserved addresses, and connects to the pinned IP, which blocks DNS rebinding. It decrypts credentials in memory, signs the body and records every attempt.
+5. **DLQ:** fatal `4xx` responses or an exhausted retry budget move the delivery to `deliveries-dlq` as `FAILED`, ready for inspection and replay.
+
+### System Components
 
 ```mermaid
 flowchart LR
@@ -780,6 +919,56 @@ export function verifyKestrelWebhook(
 
 ---
 
+## Python SDK (`kestrelmq`)
+
+Lightweight Python 3.10+ client in [`packages/python-sdk/`](packages/python-sdk/). Its only dependency is `httpx`. It has sync and async clients, and webhook verification built on the standard library.
+
+```bash
+pip install kestrelmq
+```
+
+```python
+import os
+from kestrelmq import AsyncKestrelMQ, KestrelAPIError, KestrelMQ, verify_webhook_signature
+
+# Sync
+with KestrelMQ(api_key=os.environ["KESTRELMQ_API_KEY"], base_url="http://localhost:3000") as kestrel:
+    try:
+        kestrel.send_event(
+            "order.paid",
+            {"orderId": "ord_9001"},
+            recipient={"email": "ada@example.com"},
+            deliver_at="2030-01-01T09:00:00Z",
+            idempotency_key="order-paid-ord_9001",
+        )
+    except KestrelAPIError as err:  # RFC 9457 Problem Details
+        print(err.status, err.detail, err.retry_after)
+
+# Async
+async def notify() -> None:
+    async with AsyncKestrelMQ() as kestrel:
+        await kestrel.send_event("user.signup", {"userId": "u_1"})
+
+# Webhook receiver: verify the raw body; supports v1=<new>,v1=<old> rotation headers
+ok = verify_webhook_signature(
+    raw_body,
+    headers["X-KestrelMQ-Signature"],
+    secrets=[os.environ["KESTRELMQ_SIGNING_SECRET"]],
+    tolerance_seconds=300,
+    timestamp=headers["X-KestrelMQ-Timestamp"],
+)
+```
+
+Full reference, including Flask and FastAPI receivers: [`packages/python-sdk/README.md`](packages/python-sdk/README.md).
+
+---
+
+## API Collection (Postman / Bruno)
+
+[`docs/api-collection/`](docs/api-collection/) has a ready-to-import Postman v2.1 collection (Bruno imports it too). It covers auth, workspaces, endpoints, routing rules, templates, events, deliveries, inbound sources and `/mcp`. Post-response scripts chain `accessToken` → `workspaceId` → `apiKey` → `deliveryId`, so you can run it top to bottom against a fresh instance.
+
+---
+
 ## MCP Server Integration (`/mcp`)
 
 KestrelMQ ships an official [Model Context Protocol](https://modelcontextprotocol.io) server built with `@nestjs/mcp` and `@modelcontextprotocol/server`. AI agents can send events, follow and replay deliveries, read analytics, and pause or resume inbound sources directly from the conversation.
@@ -868,4 +1057,17 @@ npm run test:cov
 
 # Run full E2E integration suite with ephemeral PostgreSQL 18 + Redis 8.2 Testcontainers
 npm run test:e2e
+
+# Python SDK unit tests
+cd packages/python-sdk && pip install -e ".[test]" && pytest
 ```
+
+---
+
+## Contributing
+
+Issues and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for setup, quality gates and commit conventions. Report security issues privately through [GitHub security advisories](https://github.com/dmereiauron/kestrelmq/security/advisories/new).
+
+- **Self-hosted:** [5-minute setup](#self-host-in-5-minutes) · [docs/SELF_HOSTING.md](docs/SELF_HOSTING.md)
+- **Cloud:** [app.kestrelmq.dev](https://app.kestrelmq.dev)
+- **Engineering blog:** [kestrelmq.dev/blog](https://kestrelmq.dev/blog)
