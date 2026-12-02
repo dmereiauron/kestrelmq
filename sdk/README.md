@@ -52,6 +52,40 @@ try {
 }
 ```
 
+## Send an event
+
+```ts
+import { KestrelClient, type SendEventResponse } from '@kestrelmq/sdk';
+
+const kestrel = new KestrelClient({ baseUrl: 'http://localhost:3000', apiKey: process.env.KESTREL_API_KEY! });
+
+// sendEvent is exposed as `events.send`
+const receipt: SendEventResponse = await kestrel.events.send({
+  event: 'order.paid',
+  payload: { orderId: 'ord_9001' },
+  idempotencyKey: 'order-paid-ord_9001',
+});
+```
+
+## Verify a webhook
+
+Pass the raw request body, not re-serialized JSON.
+
+```ts
+import { verifyWebhookSignature } from '@kestrelmq/sdk';
+
+// KestrelMQ Core sends the timestamp and signature as separate headers.
+const valid: boolean = verifyWebhookSignature({
+  payload: rawBody,
+  signatureHeader: req.headers['x-kestrelmq-signature'] as string, // v1=<new>,v1=<old>
+  timestamp: req.headers['x-kestrelmq-timestamp'] as string,
+  secret: process.env.KESTREL_WEBHOOK_SECRET!,
+  toleranceSec: 300, // default
+});
+```
+
+A combined `t=<ts>,v1=<sig>,v1=<sig>` header also works; omit `timestamp`.
+
 ## API Surface
 
 - `kestrel.events.send(input)` — `POST /v1/events` (idempotent event ingestion & `deliverAt` scheduling)

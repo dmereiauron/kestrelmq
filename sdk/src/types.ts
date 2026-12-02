@@ -194,6 +194,7 @@ export interface DeliveriesByStatusCounts {
   readonly DELIVERED: number;
   readonly FAILED: number;
   readonly RETRYING: number;
+  readonly PROCESSING: number;
   readonly PENDING: number;
   readonly SCHEDULED: number;
   readonly PAUSED: number;

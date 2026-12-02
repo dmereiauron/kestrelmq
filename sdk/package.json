@@ -1,6 +1,6 @@
 {
   "name": "@kestrelmq/sdk",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Zero-dependency strongly typed TypeScript client SDK for KestrelMQ",
   "license": "MIT",
   "repository": {
