@@ -7,6 +7,9 @@ import { CryptoService } from '../../common/crypto/crypto.service.js';
 import { apiKeyCacheKey, ApiKeyGuard } from '../../common/guards/api-key.guard.js';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import { RedisService } from '../../common/redis/redis.service.js';
+import { SsrfGuard } from '../../common/security/ssrf-guard.js';
+import { AlertsService } from '../alerts/alerts.service.js';
+import { normalizeAlertWebhookUrl } from '../alerts/alert-url.js';
 import { WorkspaceStateService } from '../../common/workspace/workspace-state.service.js';
 import { DeliveryStatus } from '../../generated/prisma/enums.js';
 import { WorkspaceRole } from '../../generated/prisma/enums.js';
@@ -14,6 +17,8 @@ import type { EnvConfig } from '../../config/env.validation.js';
 import type { JwtAccessPayload } from '../auth/interfaces/jwt-payload.interface.js';
 import type { CreateInternalSessionDto } from './dto/create-internal-session.dto.js';
 import type { CreateInternalWorkspaceDto } from './dto/create-internal-workspace.dto.js';
+import type { SendWorkspaceAlertDto } from './dto/send-workspace-alert.dto.js';
+import type { UpdateWorkspaceAlertsDto } from './dto/update-workspace-alerts.dto.js';
 import {
   PLAN_RETENTION_DAYS,
   type UpdateWorkspacePlanDto,
@@ -26,6 +31,12 @@ export interface InternalWorkspaceCreatedResponse {
   /** Plaintext API key; returned exactly once. */
   readonly apiKey: string;
   readonly createdAt: Date;
+}
+
+export interface InternalWorkspaceAlertsResponse {
+  readonly coreWorkspaceId: string;
+  readonly alertWebhookUrl: string | null;
+  readonly dlqAlertsEnabled: boolean;
 }
 
 export interface InternalWorkspaceSessionResponse {
@@ -85,6 +96,8 @@ export class InternalAdminService {
   readonly #jwtService: JwtService;
   readonly #accessSecret: string;
   readonly #accessTtlSec: number;
+  readonly #ssrfGuard: SsrfGuard;
+  readonly #alertsService: AlertsService;
 
   constructor(
     prismaService: PrismaService,
@@ -93,7 +106,11 @@ export class InternalAdminService {
     workspaceState: WorkspaceStateService,
     jwtService: JwtService,
     configService: ConfigService<EnvConfig, true>,
+    ssrfGuard: SsrfGuard,
+    alertsService: AlertsService,
   ) {
+    this.#ssrfGuard = ssrfGuard;
+    this.#alertsService = alertsService;
     this.#prismaService = prismaService;
     this.#cryptoService = cryptoService;
     this.#redisService = redisService;
@@ -207,6 +224,64 @@ export class InternalAdminService {
       }
       throw error;
     }
+  }
+
+  async updateAlerts(
+    workspaceId: string,
+    dto: UpdateWorkspaceAlertsDto,
+  ): Promise<InternalWorkspaceAlertsResponse> {
+    const existing = await this.#prismaService.workspace.findUnique({
+      where: { id: workspaceId },
+      select: { id: true },
+    });
+    if (!existing) {
+      throw new NotFoundException('Workspace not found');
+    }
+
+    const updated = await this.#prismaService.workspace.update({
+      where: { id: workspaceId },
+      data: {
+        ...(dto.alertWebhookUrl !== undefined
+          ? {
+              alertWebhookUrl: await normalizeAlertWebhookUrl(this.#ssrfGuard, dto.alertWebhookUrl),
+            }
+          : {}),
+        ...(dto.dlqAlertsEnabled !== undefined ? { dlqAlertsEnabled: dto.dlqAlertsEnabled } : {}),
+      },
+      select: { id: true, alertWebhookUrl: true, dlqAlertsEnabled: true },
+    });
+
+    return {
+      coreWorkspaceId: updated.id,
+      alertWebhookUrl: updated.alertWebhookUrl,
+      dlqAlertsEnabled: updated.dlqAlertsEnabled,
+    };
+  }
+
+  /** Queues a control-plane alert (quota or test) to the workspace's saved destination. */
+  async sendAlert(
+    workspaceId: string,
+    dto: SendWorkspaceAlertDto,
+  ): Promise<{ readonly queued: true }> {
+    const existing = await this.#prismaService.workspace.findUnique({
+      where: { id: workspaceId },
+      select: { id: true },
+    });
+    if (!existing) {
+      throw new NotFoundException('Workspace not found');
+    }
+
+    if (dto.type === 'alert.test') {
+      await this.#alertsService.enqueueTestAlert(workspaceId);
+    } else {
+      await this.#alertsService.enqueueQuotaAlert(workspaceId, {
+        type: dto.type,
+        periodKey: dto.periodKey,
+        used: dto.used,
+        limit: dto.limit,
+      });
+    }
+    return { queued: true };
   }
 
   async updateStatus(

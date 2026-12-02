@@ -4,6 +4,7 @@ import { ConfigService } from '@nestjs/config';
 import type { ConnectionOptions } from 'bullmq';
 import type { EnvConfig } from '../../config/env.validation.js';
 import {
+  ALERTS_QUEUE,
   DEFAULT_DELIVERY_MAX_ATTEMPTS,
   DELIVERIES_DLQ_QUEUE,
   DELIVERIES_QUEUE,
@@ -70,6 +71,16 @@ export function buildBullConnectionOptions(redisUrl: string): ConnectionOptions 
           attempts: 1,
           removeOnComplete: { count: 10 },
           removeOnFail: { count: 50 },
+        },
+      },
+      {
+        name: ALERTS_QUEUE,
+        defaultJobOptions: {
+          attempts: 5,
+          backoff: { type: 'exponential', delay: 5_000 },
+          // Completed ids are kept for a while so a retried enqueue with the same dedupe key is a no-op.
+          removeOnComplete: { age: 86_400, count: 1000 },
+          removeOnFail: { age: 7 * 86_400 },
         },
       },
       {

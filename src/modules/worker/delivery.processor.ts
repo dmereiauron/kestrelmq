@@ -23,6 +23,7 @@ import {
   EventDirection,
   IntegrationProvider,
 } from '../../generated/prisma/enums.js';
+import { AlertsService } from '../alerts/alerts.service.js';
 import { CircuitBreakerService } from '../integrations/circuit-breaker.service.js';
 import { IntegrationsService } from '../integrations/integrations.service.js';
 import {
@@ -158,6 +159,7 @@ export class DeliveryProcessor extends WorkerHost {
   readonly #cryptoService: CryptoService;
   readonly #circuitBreaker: CircuitBreakerService;
   readonly #usageReporter: UsageReporterService;
+  readonly #alertsService: AlertsService;
 
   constructor(
     prismaService: PrismaService,
@@ -170,6 +172,7 @@ export class DeliveryProcessor extends WorkerHost {
     cryptoService: CryptoService,
     circuitBreaker: CircuitBreakerService,
     usageReporter: UsageReporterService,
+    alertsService: AlertsService,
   ) {
     super();
     this.#prismaService = prismaService;
@@ -182,6 +185,7 @@ export class DeliveryProcessor extends WorkerHost {
     this.#cryptoService = cryptoService;
     this.#circuitBreaker = circuitBreaker;
     this.#usageReporter = usageReporter;
+    this.#alertsService = alertsService;
   }
 
   override async process(
@@ -196,6 +200,8 @@ export class DeliveryProcessor extends WorkerHost {
             webhookSigningSecret: true,
             previousSigningSecretEncrypted: true,
             previousSigningSecretExpiresAt: true,
+            alertWebhookUrl: true,
+            dlqAlertsEnabled: true,
           },
         },
         event: {
@@ -378,6 +384,8 @@ export class DeliveryProcessor extends WorkerHost {
           failedAt: new Date().toISOString(),
         });
 
+        await this.#alertDeadLetter(delivery, classified.message);
+
         throw new UnrecoverableError(classified.message);
       }
 
@@ -417,6 +425,8 @@ export class DeliveryProcessor extends WorkerHost {
         attemptsMade: attemptNumber,
         failedAt: new Date().toISOString(),
       });
+
+      await this.#alertDeadLetter(delivery, classified.message);
 
       throw error instanceof Error ? error : new Error(classified.message);
     }
@@ -587,6 +597,30 @@ export class DeliveryProcessor extends WorkerHost {
       this.#logger.warn('Ignoring undecryptable previous webhook signing secret');
       return undefined;
     }
+  }
+
+  /** Never throws: `AlertsService` logs and swallows its own failures. */
+  async #alertDeadLetter(
+    delivery: {
+      readonly id: string;
+      readonly workspaceId: string;
+      readonly workspace: {
+        readonly alertWebhookUrl: string | null;
+        readonly dlqAlertsEnabled: boolean;
+      };
+      readonly event: { readonly eventName: string };
+    },
+    errorMessage: string,
+  ): Promise<void> {
+    if (!delivery.workspace.alertWebhookUrl || !delivery.workspace.dlqAlertsEnabled) {
+      return;
+    }
+    await this.#alertsService.enqueueDlqAlert({
+      workspaceId: delivery.workspaceId,
+      deliveryId: delivery.id,
+      eventName: delivery.event.eventName,
+      error: errorMessage,
+    });
   }
 
   async #enqueueDlqSafely(payload: DlqJobPayload): Promise<void> {

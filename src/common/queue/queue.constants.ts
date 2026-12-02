@@ -2,6 +2,7 @@ export const DELIVERIES_QUEUE = 'deliveries' as const;
 export const DELIVERIES_DLQ_QUEUE = 'deliveries-dlq' as const;
 export const MAINTENANCE_QUEUE = 'maintenance' as const;
 export const OUTBOX_SWEEPER_QUEUE = 'outbox-sweeper' as const;
+export const ALERTS_QUEUE = 'alerts' as const;
 export const KESTREL_BACKOFF_TYPE = 'kestrel-exponential' as const;
 
 export const DEFAULT_DELIVERY_MAX_ATTEMPTS = 5 as const;
@@ -9,6 +10,10 @@ export const DEFAULT_DELIVERY_MAX_ATTEMPTS = 5 as const;
 export const DELIVERY_JOB_NAMES = {
   DELIVER_OUTBOUND: 'deliver-outbound',
   DELIVER_INBOUND: 'deliver-inbound',
+} as const;
+
+export const ALERT_JOB_NAMES = {
+  SEND_ALERT: 'send-alert',
 } as const;
 
 export const DLQ_JOB_NAMES = {

@@ -76,15 +76,21 @@ export class WorkspacesController {
   @ApiOkResponse({ description: 'Workspace with effective limits' })
   @ApiResponse({ status: 403, description: 'Forbidden', type: ProblemDetailsDto })
   @ApiResponse({ status: 404, description: 'Workspace not found', type: ProblemDetailsDto })
-  async getWorkspace(@Param('id', ParseUUIDPipe) workspaceId: string): Promise<WorkspaceResponse> {
-    return this.#workspacesService.getWorkspace(workspaceId);
+  async getWorkspace(
+    @Param('id', ParseUUIDPipe) workspaceId: string,
+    @Req() req?: AuthenticatedRequest,
+  ): Promise<WorkspaceResponse> {
+    const role = req?.memberRole;
+    return this.#workspacesService.getWorkspace(workspaceId, {
+      includeAlerts: role === WorkspaceRole.OWNER || role === WorkspaceRole.ADMIN,
+    });
   }
 
   @Patch(':id')
   @UseGuards(RolesGuard)
   @Roles(WorkspaceRole.OWNER, WorkspaceRole.ADMIN)
   @ApiOperation({
-    summary: 'Update workspace name',
+    summary: 'Update workspace name and alert settings',
   })
   @ApiOkResponse({ description: 'Updated workspace' })
   @ApiResponse({ status: 400, description: 'Validation error', type: ProblemDetailsDto })
@@ -99,6 +105,20 @@ export class WorkspacesController {
     @Body() dto: UpdateWorkspaceDto,
   ): Promise<WorkspaceResponse> {
     return this.#workspacesService.updateWorkspace(workspaceId, dto);
+  }
+
+  @Post(':id/alerts/test')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @UseGuards(RolesGuard)
+  @Roles(WorkspaceRole.OWNER, WorkspaceRole.ADMIN)
+  @ApiOperation({ summary: 'Queue a test message to the saved alert webhook' })
+  @ApiResponse({ status: 202, description: 'Test alert queued' })
+  @ApiResponse({ status: 400, description: 'No alert webhook configured', type: ProblemDetailsDto })
+  @ApiResponse({ status: 429, description: 'Test alert sent too recently', type: ProblemDetailsDto })
+  async sendTestAlert(
+    @Param('id', ParseUUIDPipe) workspaceId: string,
+  ): Promise<{ readonly queued: true }> {
+    return this.#workspacesService.sendTestAlert(workspaceId);
   }
 
   @Get(':id/members')
