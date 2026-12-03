@@ -407,3 +407,30 @@ describe('sandbox sink SSRF exemption', () => {
     ).rejects.toMatchObject({ reason: 'BLOCKED_ADDRESS' });
   });
 });
+
+describe('sandbox sink internal origin', () => {
+  const ORIGIN = 'http://localhost:8080';
+  const INTERNAL = 'http://core-api:8080';
+  const WS = '6f0c1d4e-5a52-4b6e-9c0e-2f6a1f3c9a10';
+  const options = {
+    sandboxSinkOrigin: ORIGIN,
+    sandboxSinkInternalOrigin: INTERNAL,
+    workspaceId: WS,
+    lookup: async () => [{ address: '172.18.0.5', family: 4 }],
+  };
+
+  it('routes the own sink through the internal origin, keeping path and query', async () => {
+    const target = await resolveAndValidateTarget(`${ORIGIN}/v1/sandbox/sink/${WS}?simulate=500`, options);
+    expect(target.url.href).toBe(`${INTERNAL}/v1/sandbox/sink/${WS}?simulate=500`);
+    expect(target.hostname).toBe('core-api');
+  });
+
+  it('keeps every other URL guarded and unchanged', async () => {
+    await expect(resolveAndValidateTarget(`${ORIGIN}/v1/workspaces`, options)).rejects.toMatchObject({
+      reason: 'BLOCKED_ADDRESS',
+    });
+    await expect(
+      resolveAndValidateTarget(`${INTERNAL}/v1/sandbox/sink/${WS}`, options),
+    ).rejects.toMatchObject({ reason: 'BLOCKED_ADDRESS' });
+  });
+});

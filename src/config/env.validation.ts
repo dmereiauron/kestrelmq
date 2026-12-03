@@ -60,6 +60,13 @@ export const envSchema = z
       .optional()
       .transform((val) => (val && val.length > 0 ? val : undefined))
       .pipe(z.url({ protocol: /^https?$/, error: 'PUBLIC_API_URL must be a valid http(s) URL' }).optional()),
+    /** Origin used to reach the sandbox sink when `PUBLIC_API_URL` is not routable from this process. */
+    SANDBOX_INTERNAL_URL: z
+      .string()
+      .trim()
+      .optional()
+      .transform((val) => (val && val.length > 0 ? val : undefined))
+      .pipe(z.url({ protocol: /^https?$/, error: 'SANDBOX_INTERNAL_URL must be a valid http(s) URL' }).optional()),
     WORKER_SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().positive().default(25_000),
     /** Consecutive terminal/5xx/timeout failures that auto-pause an outbound integration (`0` disables). */
     CIRCUIT_BREAKER_THRESHOLD: z.coerce.number().int().min(0).default(25),
