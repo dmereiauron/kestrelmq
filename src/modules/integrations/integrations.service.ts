@@ -29,6 +29,10 @@ import type { CreateIntegrationDto } from './dto/create-integration.dto.js';
 import type { TestIntegrationDto } from './dto/test-integration.dto.js';
 import type { UpdateIntegrationDto } from './dto/update-integration.dto.js';
 
+export const DEFAULT_INTEGRATION_MAX_CONCURRENCY = 5 as const;
+export const MIN_INTEGRATION_MAX_CONCURRENCY = 1 as const;
+export const MAX_INTEGRATION_MAX_CONCURRENCY = 50 as const;
+
 export interface IntegrationResponse {
   readonly id: string;
   readonly workspaceId: string;
@@ -36,6 +40,7 @@ export interface IntegrationResponse {
   readonly channel: IntegrationChannel;
   readonly provider: IntegrationProvider;
   readonly isActive: boolean;
+  readonly maxConcurrency?: number | null;
   /** Set when the circuit breaker auto-paused the integration; cleared on resume. */
   readonly pausedAt: Date | null;
   readonly pausedReason: string | null;
@@ -65,11 +70,27 @@ const SAFE_INTEGRATION_SELECT = {
   channel: true,
   provider: true,
   isActive: true,
+  maxConcurrency: true,
   pausedAt: true,
   pausedReason: true,
   createdAt: true,
   updatedAt: true,
 } as const;
+
+function assertValidMaxConcurrency(value: number | undefined): void {
+  if (value === undefined) {
+    return;
+  }
+  if (
+    !Number.isInteger(value) ||
+    value < MIN_INTEGRATION_MAX_CONCURRENCY ||
+    value > MAX_INTEGRATION_MAX_CONCURRENCY
+  ) {
+    throw new BadRequestException(
+      `maxConcurrency must be an integer between ${MIN_INTEGRATION_MAX_CONCURRENCY} and ${MAX_INTEGRATION_MAX_CONCURRENCY}`,
+    );
+  }
+}
 
 @Injectable()
 export class IntegrationsService {
@@ -128,6 +149,8 @@ export class IntegrationsService {
       throw new BadRequestException('Integration name must not be empty');
     }
 
+    assertValidMaxConcurrency(dto.maxConcurrency);
+
     let validatedCredentials: ProviderCredentials;
     try {
       validateChannelProviderPair(dto.channel, dto.provider);
@@ -161,6 +184,7 @@ export class IntegrationsService {
         iv,
         authTag,
         isActive: dto.isActive ?? true,
+        maxConcurrency: dto.maxConcurrency ?? DEFAULT_INTEGRATION_MAX_CONCURRENCY,
       },
       select: SAFE_INTEGRATION_SELECT,
     });
@@ -171,6 +195,8 @@ export class IntegrationsService {
     integrationId: string,
     dto: UpdateIntegrationDto,
   ): Promise<IntegrationResponse> {
+    assertValidMaxConcurrency(dto.maxConcurrency);
+
     const existing = await this.#prismaService.integration.findFirst({
       where: { id: integrationId, workspaceId },
       select: { id: true, provider: true },
@@ -183,12 +209,17 @@ export class IntegrationsService {
     const data: {
       name?: string;
       isActive?: boolean;
+      maxConcurrency?: number;
       pausedAt?: null;
       pausedReason?: null;
       encryptedCredentials?: string;
       iv?: string;
       authTag?: string;
     } = {};
+
+    if (dto.maxConcurrency !== undefined) {
+      data.maxConcurrency = dto.maxConcurrency;
+    }
 
     if (dto.name !== undefined) {
       const trimmedName = dto.name.trim();

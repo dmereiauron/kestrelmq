@@ -16,6 +16,8 @@ import { CryptoService } from '../../common/crypto/crypto.service.js';
 import { ROLES_KEY } from '../../common/decorators/roles.decorator.js';
 import type { AuthenticatedRequest } from '../../common/interfaces/authenticated-request.interface.js';
 import type { PrismaService } from '../../common/prisma/prisma.service.js';
+import { QueueBackpressureException } from '../../common/queue/queue-backpressure.exception.js';
+import type { QueueBackpressureService } from '../../common/queue/queue-backpressure.service.js';
 import {
   DELIVERY_JOB_NAMES,
   type DeliveryJobPayload,
@@ -49,6 +51,7 @@ describe('InboundService, InboundSourcesController & InboundGatewayController', 
   let deliveryUpdateManyMock: ReturnType<typeof vi.fn>;
   let queueAddMock: ReturnType<typeof vi.fn>;
   let queueAddBulkMock: ReturnType<typeof vi.fn>;
+  let assertCapacityMock: ReturnType<typeof vi.fn>;
 
   let service: InboundService;
   let sourcesController: InboundSourcesController;
@@ -106,9 +109,16 @@ describe('InboundService, InboundSourcesController & InboundGatewayController', 
       addBulk: queueAddBulkMock,
     } as unknown as Queue<DeliveryJobPayload, unknown, string>;
 
-    service = new InboundService(prismaService, cryptoService, deliveriesQueue, {
-      assertNotSuspended: vi.fn().mockResolvedValue(undefined),
-    } as unknown as WorkspaceStateService);
+    assertCapacityMock = vi.fn().mockResolvedValue(undefined);
+    service = new InboundService(
+      prismaService,
+      cryptoService,
+      deliveriesQueue,
+      {
+        assertNotSuspended: vi.fn().mockResolvedValue(undefined),
+      } as unknown as WorkspaceStateService,
+      { assertCapacity: assertCapacityMock } as unknown as QueueBackpressureService,
+    );
     sourcesController = new InboundSourcesController(service);
     gatewayController = new InboundGatewayController(service);
   });
@@ -528,5 +538,36 @@ describe('InboundService, InboundSourcesController & InboundGatewayController', 
     });
     const errors = await validate(invalid);
     expect(errors.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('rejects inbound webhook ingestion with 503 QueueBackpressureException when MAX_QUEUE_WAITING_JOBS is exceeded', async () => {
+    const workspaceId = randomUUID();
+    sourceFindUniqueMock.mockResolvedValueOnce({
+      id: randomUUID(),
+      workspaceId,
+      name: 'Open Inbound',
+      sourceSlug: 'open-hook',
+      providerType: InboundProviderType.NONE,
+      encryptedSigningSecret: null,
+      iv: null,
+      authTag: null,
+      targetUrl: 'https://hooks.example.com/in',
+      maxRatePerSec: 10,
+      isPaused: false,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    assertCapacityMock.mockRejectedValueOnce(new QueueBackpressureException(50_000, 50_000));
+
+    await expect(
+      service.receiveWebhook({
+        sourceSlug: 'open-hook',
+        rawBody: Buffer.from('{"ok":true}'),
+        headers: {},
+        parsedBody: { ok: true },
+      }),
+    ).rejects.toBeInstanceOf(QueueBackpressureException);
+    expect(eventCreateMock).not.toHaveBeenCalled();
+    expect(queueAddMock).not.toHaveBeenCalled();
   });
 });

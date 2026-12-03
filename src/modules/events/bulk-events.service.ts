@@ -1,7 +1,9 @@
 import { InjectQueue } from '@nestjs/bullmq';
 import {
   BadRequestException,
+  HttpException,
   Injectable,
+  Optional,
   PayloadTooLargeException,
 } from '@nestjs/common';
 import type { Queue } from 'bullmq';
@@ -11,6 +13,7 @@ import type { IncomingHttpHeaders } from 'node:http';
 import { type Readable, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
+import { QueueBackpressureService } from '../../common/queue/queue-backpressure.service.js';
 import { WorkspaceStateService } from '../../common/workspace/workspace-state.service.js';
 import {
   DEFAULT_DELIVERY_MAX_ATTEMPTS,
@@ -130,6 +133,7 @@ export class BulkEventsService {
   readonly #rulesService: RulesService;
   readonly #deliveriesQueue: Queue<DeliveryJobPayload, unknown, string>;
   readonly #workspaceState: WorkspaceStateService;
+  readonly #queueBackpressure?: QueueBackpressureService;
 
   constructor(
     prismaService: PrismaService,
@@ -137,12 +141,14 @@ export class BulkEventsService {
     rulesService: RulesService,
     @InjectQueue(DELIVERIES_QUEUE) deliveriesQueue: Queue<DeliveryJobPayload, unknown, string>,
     workspaceState: WorkspaceStateService,
+    @Optional() queueBackpressure?: QueueBackpressureService,
   ) {
     this.#prismaService = prismaService;
     this.#eventSchemasService = eventSchemasService;
     this.#rulesService = rulesService;
     this.#deliveriesQueue = deliveriesQueue;
     this.#workspaceState = workspaceState;
+    this.#queueBackpressure = queueBackpressure;
   }
 
   async ingestMultipartStream(
@@ -151,6 +157,7 @@ export class BulkEventsService {
     options: BulkIngestOptions = {},
   ): Promise<BulkIngestResponse> {
     await this.#workspaceState.assertNotSuspended(workspaceId);
+    await this.#queueBackpressure?.assertCapacity();
 
     const maxFileBytes = options.maxFileBytes ?? DEFAULT_MAX_BULK_FILE_BYTES;
     const contentType = request.headers['content-type'];
@@ -263,7 +270,7 @@ export class BulkEventsService {
       if (multipartError !== null) {
         throw multipartError;
       }
-      if (err instanceof PayloadTooLargeException || err instanceof BadRequestException) {
+      if (err instanceof HttpException) {
         throw err;
       }
       throw new BadRequestException(
@@ -312,6 +319,8 @@ export class BulkEventsService {
       if (batch.length === 0 || abortState.aborted) {
         return;
       }
+
+      await this.#queueBackpressure?.assertCapacity();
 
       const result = await this.#persistAndEnqueueChunk(
         workspaceId,

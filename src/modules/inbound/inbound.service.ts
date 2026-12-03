@@ -4,12 +4,14 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import type { Queue } from 'bullmq';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { CryptoService } from '../../common/crypto/crypto.service.js';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
+import { QueueBackpressureService } from '../../common/queue/queue-backpressure.service.js';
 import {
   DEFAULT_DELIVERY_MAX_ATTEMPTS,
   DELIVERIES_QUEUE,
@@ -191,17 +193,20 @@ export class InboundService {
   readonly #deliveriesQueue: Queue<DeliveryJobPayload, unknown, string>;
 
   readonly #workspaceState: WorkspaceStateService;
+  readonly #queueBackpressure?: QueueBackpressureService;
 
   constructor(
     prismaService: PrismaService,
     cryptoService: CryptoService,
     @InjectQueue(DELIVERIES_QUEUE) deliveriesQueue: Queue<DeliveryJobPayload, unknown, string>,
     workspaceState: WorkspaceStateService,
+    @Optional() queueBackpressure?: QueueBackpressureService,
   ) {
     this.#prismaService = prismaService;
     this.#cryptoService = cryptoService;
     this.#deliveriesQueue = deliveriesQueue;
     this.#workspaceState = workspaceState;
+    this.#queueBackpressure = queueBackpressure;
   }
 
   async createSource(
@@ -490,6 +495,7 @@ export class InboundService {
     const initialStatus = source.isPaused ? DeliveryStatus.PAUSED : DeliveryStatus.PENDING;
 
     await this.#workspaceState.assertNotSuspended(source.workspaceId);
+    await this.#queueBackpressure?.assertCapacity();
 
     const { createdEvent, createdDelivery } = await this.#prismaService.$transaction(
       async (tx) => {

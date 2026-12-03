@@ -6,6 +6,8 @@ import { validate } from 'class-validator';
 import { randomUUID } from 'node:crypto';
 import { beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest';
 import type { PrismaService } from '../../common/prisma/prisma.service.js';
+import { QueueBackpressureException } from '../../common/queue/queue-backpressure.exception.js';
+import type { QueueBackpressureService } from '../../common/queue/queue-backpressure.service.js';
 import {
   DELIVERY_JOB_NAMES,
   type DeliveryJobPayload,
@@ -41,6 +43,7 @@ describe('IngestionService & EventsController', () => {
   let findMatchingRulesMock: MockInstance<RulesService['findMatchingRules']>;
   let addBulkMock: ReturnType<typeof vi.fn>;
   let assertNotSuspendedMock: ReturnType<typeof vi.fn>;
+  let assertCapacityMock: ReturnType<typeof vi.fn>;
 
   let rulesService: RulesService;
   let service: IngestionService;
@@ -118,6 +121,11 @@ describe('IngestionService & EventsController', () => {
       assertNotSuspended: assertNotSuspendedMock,
     } as unknown as WorkspaceStateService;
 
+    assertCapacityMock = vi.fn().mockResolvedValue(undefined);
+    const queueBackpressure = {
+      assertCapacity: assertCapacityMock,
+    } as unknown as QueueBackpressureService;
+
     service = new IngestionService(
       prismaService,
       redisService,
@@ -125,6 +133,7 @@ describe('IngestionService & EventsController', () => {
       rulesService,
       deliveriesQueue,
       workspaceState,
+      queueBackpressure,
     );
     const bulkEventsService = new BulkEventsService(
       prismaService,
@@ -132,8 +141,29 @@ describe('IngestionService & EventsController', () => {
       rulesService,
       deliveriesQueue,
       workspaceState,
+      queueBackpressure,
     );
     controller = new EventsController(service, bulkEventsService);
+  });
+
+  it('rejects POST /v1/events with 503 QueueBackpressureException (Retry-After: 5) when MAX_QUEUE_WAITING_JOBS is exceeded', async () => {
+    const workspaceId = randomUUID();
+    assertCapacityMock.mockRejectedValueOnce(new QueueBackpressureException(50_001, 50_000));
+
+    const err = await controller
+      .ingestEvent(
+        workspaceId,
+        { event: 'order.paid', payload: { amount: 1 }, recipient: { email: 'a@b.co' } },
+        'idem-bp-1',
+      )
+      .catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(QueueBackpressureException);
+    expect((err as QueueBackpressureException).getStatus()).toBe(503);
+    expect((err as QueueBackpressureException).retryAfterSec).toBe(5);
+    expect(setNxExMock).not.toHaveBeenCalled();
+    expect(eventCreateMock).not.toHaveBeenCalled();
+    expect(addBulkMock).not.toHaveBeenCalled();
   });
 
   it('rejects a suspended workspace with 402 before touching idempotency, rules or persistence', async () => {

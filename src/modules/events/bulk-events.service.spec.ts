@@ -3,6 +3,8 @@ import type { Queue } from 'bullmq';
 import { Readable } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import type { PrismaService } from '../../common/prisma/prisma.service.js';
+import { QueueBackpressureException } from '../../common/queue/queue-backpressure.exception.js';
+import type { QueueBackpressureService } from '../../common/queue/queue-backpressure.service.js';
 import type { DeliveryJobPayload } from '../../common/queue/queue.constants.js';
 import {
   DeliveryStatus,
@@ -119,6 +121,7 @@ function createHarness(options?: {
   ]);
 
   const addBulk = vi.fn().mockResolvedValue([]);
+  const assertCapacity = vi.fn().mockResolvedValue(undefined);
 
   const service = new BulkEventsService(
     { $transaction: transaction } as unknown as PrismaService,
@@ -128,6 +131,7 @@ function createHarness(options?: {
     {
       assertNotSuspended: vi.fn().mockResolvedValue(undefined),
     } as unknown as WorkspaceStateService,
+    { assertCapacity } as unknown as QueueBackpressureService,
   );
 
   return {
@@ -139,6 +143,7 @@ function createHarness(options?: {
     validatePayload,
     rulesService,
     addBulk,
+    assertCapacity,
   };
 }
 
@@ -275,5 +280,17 @@ describe('BulkEventsService', () => {
     await expect(
       service.ingestMultipartStream(WORKSPACE_ID, headerOnlyReq),
     ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('rejects bulk CSV uploads with 503 QueueBackpressureException when MAX_QUEUE_WAITING_JOBS is exceeded', async () => {
+    const { service, assertCapacity, transaction, addBulk } = createHarness();
+    assertCapacity.mockRejectedValueOnce(new QueueBackpressureException(50_000, 50_000));
+
+    const req = buildMultipartRequest('event_name,payload\norder.paid,"{""id"":1}"\n');
+    await expect(service.ingestMultipartStream(WORKSPACE_ID, req)).rejects.toBeInstanceOf(
+      QueueBackpressureException,
+    );
+    expect(transaction).not.toHaveBeenCalled();
+    expect(addBulk).not.toHaveBeenCalled();
   });
 });

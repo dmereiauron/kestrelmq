@@ -47,6 +47,8 @@ export const envSchema = z
     JWT_REFRESH_TTL_SEC: z.coerce.number().int().positive().default(604800),
     RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
     RATE_LIMIT_MAX: z.coerce.number().int().positive().default(3_000),
+    /** Maximum BullMQ `deliveries` waiting job count before ingestion rejects with 503 backpressure. */
+    MAX_QUEUE_WAITING_JOBS: z.coerce.number().int().positive().default(50_000),
     /** Retention (days) for terminal deliveries and their attempt audit trail. */
     RETENTION_DAYS: z.coerce.number().int().positive().default(30),
     BACKOFF_SCALE_FACTOR: z.coerce.number().positive().default(1),

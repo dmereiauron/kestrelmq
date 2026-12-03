@@ -1,9 +1,13 @@
+import type { WorkspaceRole } from '../../../generated/prisma/enums.js';
+
 export interface JwtAccessPayload {
   readonly sub: string;
   readonly email: string;
   readonly sid: string;
   readonly jti: string;
   readonly type: 'access';
+  readonly workspaceId?: string;
+  readonly role?: WorkspaceRole | 'MEMBER';
 }
 
 export interface JwtRefreshPayload {

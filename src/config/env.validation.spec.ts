@@ -55,7 +55,17 @@ describe('validateEnv', () => {
     expect(parsed.JWT_REFRESH_TTL_SEC).toBe(604800);
     expect(parsed.RATE_LIMIT_WINDOW_MS).toBe(60_000);
     expect(parsed.RATE_LIMIT_MAX).toBe(3_000);
+    expect(parsed.MAX_QUEUE_WAITING_JOBS).toBe(50_000);
     expect(parsed.RETENTION_DAYS).toBe(30);
+  });
+
+  it('coerces MAX_QUEUE_WAITING_JOBS and rejects non-positive values', () => {
+    expect(
+      validateEnv(buildValidEnv({ MAX_QUEUE_WAITING_JOBS: '12500' })).MAX_QUEUE_WAITING_JOBS,
+    ).toBe(12_500);
+    expect(() => validateEnv(buildValidEnv({ MAX_QUEUE_WAITING_JOBS: '0' }))).toThrow(
+      /MAX_QUEUE_WAITING_JOBS/,
+    );
   });
 
   it('boots with only core variables: every SaaS / cloud variable stays unset', () => {

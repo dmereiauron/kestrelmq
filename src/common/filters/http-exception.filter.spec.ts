@@ -7,6 +7,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { QueueBackpressureException } from '../queue/queue-backpressure.exception.js';
 import { WorkspaceSuspendedException } from '../workspace/workspace-suspended.exception.js';
 import { createMcpCallFixture } from '../../modules/mcp/testing/mcp-context.fixture.js';
 import { HttpExceptionFilter, type ProblemDetails } from './http-exception.filter.js';
@@ -15,8 +16,13 @@ function createMockHost(url = '/v1/auth/login') {
   let capturedStatus: number | undefined;
   let capturedContentType: string | undefined;
   let capturedBody: ProblemDetails | undefined;
+  const headers: Record<string, string> = {};
 
   const response = {
+    setHeader: vi.fn((name: string, value: string) => {
+      headers[name.toLowerCase()] = value;
+      return response;
+    }),
     status: vi.fn((code: number) => {
       capturedStatus = code;
       return response;
@@ -51,6 +57,7 @@ function createMockHost(url = '/v1/auth/login') {
       status: capturedStatus,
       contentType: capturedContentType,
       body: capturedBody,
+      headers,
     }),
   };
 }
@@ -96,6 +103,20 @@ describe('HttpExceptionFilter (RFC 9457)', () => {
     filter.catch(new WorkspaceSuspendedException(null), host);
 
     expect(getResult().body?.reason).toBeNull();
+  });
+
+  it('maps QueueBackpressureException to 503 Service Unavailable with Retry-After: 5 header', () => {
+    const filter = new HttpExceptionFilter();
+    const { host, getResult } = createMockHost('/v1/events');
+
+    filter.catch(new QueueBackpressureException(50_000, 50_000), host);
+
+    const { status, body, headers } = getResult();
+    expect(status).toBe(503);
+    expect(headers['retry-after']).toBe('5');
+    expect(body?.type).toBe('https://errors.kestrelmq.dev/service-unavailable');
+    expect(body?.title).toBe('Service Unavailable');
+    expect(body?.code).toBe('QUEUE_BACKPRESSURE');
   });
 
   it('aggregates ValidationPipe array messages into detail and errors extension', () => {

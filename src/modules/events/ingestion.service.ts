@@ -1,8 +1,9 @@
 import { InjectQueue } from '@nestjs/bullmq';
-import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Optional } from '@nestjs/common';
 import type { Queue } from 'bullmq';
 import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
+import { QueueBackpressureService } from '../../common/queue/queue-backpressure.service.js';
 import {
   DEFAULT_DELIVERY_MAX_ATTEMPTS,
   DELIVERIES_QUEUE,
@@ -122,6 +123,7 @@ export class IngestionService {
   readonly #rulesService: RulesService;
   readonly #deliveriesQueue: Queue<DeliveryJobPayload, unknown, string>;
   readonly #workspaceState: WorkspaceStateService;
+  readonly #queueBackpressure?: QueueBackpressureService;
 
   constructor(
     prismaService: PrismaService,
@@ -130,6 +132,7 @@ export class IngestionService {
     rulesService: RulesService,
     @InjectQueue(DELIVERIES_QUEUE) deliveriesQueue: Queue<DeliveryJobPayload, unknown, string>,
     workspaceState: WorkspaceStateService,
+    @Optional() queueBackpressure?: QueueBackpressureService,
   ) {
     this.#prismaService = prismaService;
     this.#redisService = redisService;
@@ -137,6 +140,7 @@ export class IngestionService {
     this.#rulesService = rulesService;
     this.#deliveriesQueue = deliveriesQueue;
     this.#workspaceState = workspaceState;
+    this.#queueBackpressure = queueBackpressure;
   }
 
   async ingestEvent(
@@ -145,6 +149,7 @@ export class IngestionService {
     headerIdempotencyKey?: string,
   ): Promise<IngestEventResponse> {
     await this.#workspaceState.assertNotSuspended(workspaceId);
+    await this.#queueBackpressure?.assertCapacity();
 
     const eventName = dto.event.trim();
     if (eventName.length === 0 || /\s/.test(eventName)) {

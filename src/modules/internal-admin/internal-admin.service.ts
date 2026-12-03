@@ -15,7 +15,10 @@ import { DeliveryStatus } from '../../generated/prisma/enums.js';
 import { WorkspaceRole } from '../../generated/prisma/enums.js';
 import type { EnvConfig } from '../../config/env.validation.js';
 import type { JwtAccessPayload } from '../auth/interfaces/jwt-payload.interface.js';
-import type { CreateInternalSessionDto } from './dto/create-internal-session.dto.js';
+import type {
+  CreateInternalSessionDto,
+  InternalSessionRole,
+} from './dto/create-internal-session.dto.js';
 import type { CreateInternalWorkspaceDto } from './dto/create-internal-workspace.dto.js';
 import type { SendWorkspaceAlertDto } from './dto/send-workspace-alert.dto.js';
 import type { UpdateWorkspaceAlertsDto } from './dto/update-workspace-alerts.dto.js';
@@ -42,7 +45,14 @@ export interface InternalWorkspaceAlertsResponse {
 export interface InternalWorkspaceSessionResponse {
   readonly accessToken: string;
   readonly coreWorkspaceId: string;
+  readonly role: InternalSessionRole;
 }
+
+const INTERNAL_ROLE_TO_WORKSPACE_ROLE: Readonly<Record<InternalSessionRole, WorkspaceRole>> = {
+  OWNER: WorkspaceRole.OWNER,
+  ADMIN: WorkspaceRole.ADMIN,
+  MEMBER: WorkspaceRole.VIEWER,
+};
 
 export interface InternalWorkspaceStatusResponse {
   readonly coreWorkspaceId: string;
@@ -121,9 +131,10 @@ export class InternalAdminService {
   }
 
   /**
-   * Issues a short-lived workspace-scoped Core access token for a control plane. A single service user per
-   * workspace (never a login-capable account: its password hash is random and discarded) is ensured with
-   * OWNER membership; the optional `email` only labels the service user for audit purposes.
+   * Issues a short-lived workspace-scoped Core access token for a control plane. A dedicated service user per
+   * `(workspaceId, role)` (never a login-capable account: its password hash is random and discarded) is bound to
+   * the corresponding Core `WorkspaceRole` (`OWNER`, `ADMIN`, or `VIEWER` for `MEMBER`) and mirrored into the JWT
+   * claims; omitting `role` defaults to `'MEMBER'`.
    */
   async createSession(
     workspaceId: string,
@@ -137,7 +148,9 @@ export class InternalAdminService {
       throw new NotFoundException('Workspace not found');
     }
 
-    const serviceEmail = `cloud-service+${workspaceId}@kestrelmq.internal`;
+    const requestedRole: InternalSessionRole = dto.role ?? 'MEMBER';
+    const workspaceRole = INTERNAL_ROLE_TO_WORKSPACE_ROLE[requestedRole];
+    const serviceEmail = `cloud-service+${workspaceId}+${requestedRole.toLowerCase()}@kestrelmq.internal`;
     const label = dto.email?.trim();
     let user = await this.#prismaService.user.findUnique({
       where: { email: serviceEmail },
@@ -168,8 +181,8 @@ export class InternalAdminService {
 
     await this.#prismaService.workspaceMember.upsert({
       where: { workspaceId_userId: { workspaceId, userId: user.id } },
-      create: { workspaceId, userId: user.id, role: WorkspaceRole.OWNER },
-      update: { role: WorkspaceRole.OWNER },
+      create: { workspaceId, userId: user.id, role: workspaceRole },
+      update: { role: workspaceRole },
     });
 
     const payload: JwtAccessPayload = {
@@ -178,13 +191,15 @@ export class InternalAdminService {
       sid: randomUUID(),
       jti: randomUUID(),
       type: 'access',
+      workspaceId,
+      role: requestedRole,
     };
     const accessToken = await this.#jwtService.signAsync(payload, {
       secret: this.#accessSecret,
       expiresIn: this.#accessTtlSec,
     });
 
-    return { accessToken, coreWorkspaceId: workspaceId };
+    return { accessToken, coreWorkspaceId: workspaceId, role: requestedRole };
   }
 
   async createWorkspace(dto: CreateInternalWorkspaceDto): Promise<InternalWorkspaceCreatedResponse> {

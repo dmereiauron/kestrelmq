@@ -9,12 +9,26 @@ import { ConfigService } from '@nestjs/config';
 import { Reflector } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
 import type { EnvConfig } from '../../config/env.validation.js';
+import { WorkspaceRole } from '../../generated/prisma/enums.js';
 import type { JwtAccessPayload } from '../../modules/auth/interfaces/jwt-payload.interface.js';
 import { ACCESS_COOKIE_NAME, readCookie } from '../auth/cookies.js';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator.js';
 import type { AuthenticatedRequest } from '../interfaces/authenticated-request.interface.js';
 
 const BEARER_PATTERN = /^Bearer\s+(\S+)$/i;
+
+function normalizeTokenRole(role: unknown): WorkspaceRole | undefined {
+  if (role === undefined) {
+    return undefined;
+  }
+  if (role === WorkspaceRole.OWNER || role === WorkspaceRole.ADMIN || role === WorkspaceRole.VIEWER) {
+    return role;
+  }
+  if (role === 'MEMBER') {
+    return WorkspaceRole.VIEWER;
+  }
+  throw new UnauthorizedException('Malformed access token claims');
+}
 
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
@@ -83,15 +97,21 @@ export class JwtAuthGuard implements CanActivate {
       typeof payload.email !== 'string' ||
       payload.email.length === 0 ||
       typeof payload.sid !== 'string' ||
-      payload.sid.length === 0
+      payload.sid.length === 0 ||
+      (payload.workspaceId !== undefined &&
+        (typeof payload.workspaceId !== 'string' || payload.workspaceId.length === 0))
     ) {
       throw new UnauthorizedException('Malformed access token claims');
     }
+
+    const tokenRole = normalizeTokenRole(payload.role);
 
     request.user = {
       userId: payload.sub,
       email: payload.email,
       sessionId: payload.sid,
+      ...(payload.workspaceId !== undefined ? { workspaceId: payload.workspaceId } : {}),
+      ...(tokenRole !== undefined ? { role: tokenRole } : {}),
     };
 
     return true;

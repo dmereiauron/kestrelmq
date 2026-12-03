@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { McpExecutionContext, type McpContextType } from '@nestjs/mcp';
 import type { Response } from 'express';
+import { QueueBackpressureException } from '../queue/queue-backpressure.exception.js';
 import { WorkspaceSuspendedException } from '../workspace/workspace-suspended.exception.js';
 import type { AuthenticatedRequest } from '../interfaces/authenticated-request.interface.js';
 import { maskSensitiveData } from '../utils/mask-sensitive.util.js';
@@ -134,6 +135,10 @@ export class HttpExceptionFilter implements ExceptionFilter {
         ? { errors: validationErrors }
         : {}),
     };
+
+    if (exception instanceof QueueBackpressureException) {
+      response.setHeader('Retry-After', String(exception.retryAfterSec));
+    }
 
     response.status(status).type('application/problem+json').json(problem);
   }

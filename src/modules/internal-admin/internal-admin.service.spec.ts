@@ -1,15 +1,34 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import {
+  ConflictException,
+  type ExecutionContext,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { JwtService } from '@nestjs/jwt';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 import { randomUUID } from 'node:crypto';
 import type { ConfigService } from '@nestjs/config';
-import type { JwtService } from '@nestjs/jwt';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CryptoService } from '../../common/crypto/crypto.service.js';
+import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
+import { RolesGuard } from '../../common/guards/roles.guard.js';
+import type { AuthenticatedRequest } from '../../common/interfaces/authenticated-request.interface.js';
 import type { PrismaService } from '../../common/prisma/prisma.service.js';
 import type { RedisService } from '../../common/redis/redis.service.js';
 import type { WorkspaceStateService } from '../../common/workspace/workspace-state.service.js';
-import { DeliveryStatus } from '../../generated/prisma/enums.js';
+import { DeliveryStatus, WorkspaceRole } from '../../generated/prisma/enums.js';
 import type { SsrfGuard } from '../../common/security/ssrf-guard.js';
 import type { AlertsService } from '../alerts/alerts.service.js';
+import { IntegrationsController } from '../integrations/integrations.controller.js';
+import type { IntegrationsService } from '../integrations/integrations.service.js';
+import { RulesController } from '../rules/rules.controller.js';
+import type { RulesService } from '../rules/rules.service.js';
+import type { ApiKeysService } from '../workspaces/api-keys.service.js';
+import { WorkspacesController } from '../workspaces/workspaces.controller.js';
+import type { WorkspacesService } from '../workspaces/workspaces.service.js';
+import { CreateInternalSessionDto } from './dto/create-internal-session.dto.js';
 import { InternalAdminController } from './internal-admin.controller.js';
 import { InternalAdminService, startOfUtcMonth } from './internal-admin.service.js';
 
@@ -270,31 +289,81 @@ describe('InternalAdminService / InternalAdminController', () => {
   });
 
   describe('POST /internal/workspaces/:id/session', () => {
-    const serviceEmail = `cloud-service+${workspaceId}@kestrelmq.internal`;
-
-    it('creates the service user with OWNER membership and signs a short-lived access token', async () => {
+    it('defaults omitted role to MEMBER (Core VIEWER membership + MEMBER JWT claim)', async () => {
+      const memberEmail = `cloud-service+${workspaceId}+member@kestrelmq.internal`;
       workspaceFindUnique.mockResolvedValue({ id: workspaceId });
       userFindUnique.mockResolvedValue(null);
-      userCreate.mockResolvedValue({ id: 'user-1', email: serviceEmail });
+      userCreate.mockResolvedValue({ id: 'user-member', email: memberEmail });
 
-      const result = await controller.createSession(workspaceId, { email: 'owner@acme.test' });
+      const result = await controller.createSession(workspaceId, { email: 'member@acme.test' });
 
-      expect(result).toEqual({ accessToken: 'core.jwt.token', coreWorkspaceId: workspaceId });
-      expect(userCreate.mock.calls[0]![0].data).toMatchObject({ email: serviceEmail });
+      expect(result).toEqual({
+        accessToken: 'core.jwt.token',
+        coreWorkspaceId: workspaceId,
+        role: 'MEMBER',
+      });
+      expect(userCreate.mock.calls[0]![0].data).toMatchObject({ email: memberEmail });
       expect(memberUpsert).toHaveBeenCalledWith({
-        where: { workspaceId_userId: { workspaceId, userId: 'user-1' } },
-        create: { workspaceId, userId: 'user-1', role: 'OWNER' },
-        update: { role: 'OWNER' },
+        where: { workspaceId_userId: { workspaceId, userId: 'user-member' } },
+        create: { workspaceId, userId: 'user-member', role: WorkspaceRole.VIEWER },
+        update: { role: WorkspaceRole.VIEWER },
       });
       expect(signAsync).toHaveBeenCalledWith(
-        expect.objectContaining({ sub: 'user-1', email: serviceEmail, type: 'access' }),
+        expect.objectContaining({
+          sub: 'user-member',
+          email: memberEmail,
+          type: 'access',
+          workspaceId,
+          role: 'MEMBER',
+        }),
         { secret: 'a'.repeat(32), expiresIn: 900 },
       );
     });
 
-    it('reuses an existing service user', async () => {
+    it.each([
+      ['OWNER', WorkspaceRole.OWNER, 'owner'],
+      ['ADMIN', WorkspaceRole.ADMIN, 'admin'],
+      ['MEMBER', WorkspaceRole.VIEWER, 'member'],
+    ] as const)(
+      'binds explicit role %s to Core %s membership and isolated per-role service user',
+      async (requestedRole, expectedCoreRole, suffix) => {
+        const scopedEmail = `cloud-service+${workspaceId}+${suffix}@kestrelmq.internal`;
+        workspaceFindUnique.mockResolvedValue({ id: workspaceId });
+        userFindUnique.mockResolvedValue(null);
+        userCreate.mockResolvedValue({ id: `user-${suffix}`, email: scopedEmail });
+
+        const result = await controller.createSession(workspaceId, {
+          email: `${suffix}@acme.test`,
+          role: requestedRole,
+        });
+
+        expect(result).toEqual({
+          accessToken: 'core.jwt.token',
+          coreWorkspaceId: workspaceId,
+          role: requestedRole,
+        });
+        expect(memberUpsert).toHaveBeenCalledWith({
+          where: { workspaceId_userId: { workspaceId, userId: `user-${suffix}` } },
+          create: { workspaceId, userId: `user-${suffix}`, role: expectedCoreRole },
+          update: { role: expectedCoreRole },
+        });
+        expect(signAsync).toHaveBeenCalledWith(
+          expect.objectContaining({
+            sub: `user-${suffix}`,
+            email: scopedEmail,
+            type: 'access',
+            workspaceId,
+            role: requestedRole,
+          }),
+          { secret: 'a'.repeat(32), expiresIn: 900 },
+        );
+      },
+    );
+
+    it('reuses an existing role-scoped service user', async () => {
+      const memberEmail = `cloud-service+${workspaceId}+member@kestrelmq.internal`;
       workspaceFindUnique.mockResolvedValue({ id: workspaceId });
-      userFindUnique.mockResolvedValue({ id: 'user-1', email: serviceEmail });
+      userFindUnique.mockResolvedValue({ id: 'user-1', email: memberEmail });
 
       await controller.createSession(workspaceId, {});
 
@@ -302,11 +371,185 @@ describe('InternalAdminService / InternalAdminController', () => {
       expect(memberUpsert).toHaveBeenCalledTimes(1);
     });
 
+    it('validates CreateInternalSessionDto role values', async () => {
+      expect(await validate(plainToInstance(CreateInternalSessionDto, {}))).toHaveLength(0);
+      expect(
+        await validate(plainToInstance(CreateInternalSessionDto, { role: 'OWNER' })),
+      ).toHaveLength(0);
+      expect(
+        await validate(plainToInstance(CreateInternalSessionDto, { role: 'ADMIN' })),
+      ).toHaveLength(0);
+      expect(
+        await validate(plainToInstance(CreateInternalSessionDto, { role: 'MEMBER' })),
+      ).toHaveLength(0);
+      expect(
+        (await validate(plainToInstance(CreateInternalSessionDto, { role: 'SUPERADMIN' }))).length,
+      ).toBeGreaterThan(0);
+    });
+
     it('returns 404 for an unknown workspace and issues no token', async () => {
       workspaceFindUnique.mockResolvedValue(null);
 
       await expect(controller.createSession(workspaceId, {})).rejects.toBeInstanceOf(NotFoundException);
       expect(signAsync).not.toHaveBeenCalled();
+    });
+
+    it('blocks a Cloud MEMBER Core session from mutating alertWebhookUrl, rotating secrets, or deleting integrations/rules (403) while allowing read endpoints', async () => {
+      const accessSecret = 's'.repeat(32);
+      const realJwt = new JwtService();
+      const reflector = new Reflector();
+      const memberships = new Map<string, WorkspaceRole>();
+      const usersByEmail = new Map<string, { id: string; email: string }>();
+
+      const configStub = {
+        get: (key: string) => ({ JWT_ACCESS_SECRET: accessSecret, JWT_ACCESS_TTL_SEC: 900 })[key],
+      } as unknown as ConfigService<never, true>;
+
+      const prismaStub = {
+        workspace: { findUnique: vi.fn().mockResolvedValue({ id: workspaceId }) },
+        user: {
+          findUnique: vi.fn(async ({ where }: { where: { email: string } }) =>
+            usersByEmail.get(where.email) ?? null,
+          ),
+          create: vi.fn(async ({ data }: { data: { email: string } }) => {
+            const created = { id: randomUUID(), email: data.email };
+            usersByEmail.set(data.email, created);
+            return created;
+          }),
+        },
+        workspaceMember: {
+          upsert: vi.fn(
+            async ({
+              create,
+              update,
+            }: {
+              create: { workspaceId: string; userId: string; role: WorkspaceRole };
+              update: { role: WorkspaceRole };
+            }) => {
+              const key = `${create.workspaceId}:${create.userId}`;
+              memberships.set(key, memberships.has(key) ? update.role : create.role);
+              return {};
+            },
+          ),
+          findUnique: vi.fn(
+            async ({
+              where,
+            }: {
+              where: { workspaceId_userId: { workspaceId: string; userId: string } };
+            }) => {
+              const role = memberships.get(
+                `${where.workspaceId_userId.workspaceId}:${where.workspaceId_userId.userId}`,
+              );
+              return role ? { role } : null;
+            },
+          ),
+        },
+      } as unknown as PrismaService;
+
+      const realAdminService = new InternalAdminService(
+        prismaStub,
+        {} as unknown as CryptoService,
+        {} as unknown as RedisService,
+        {} as unknown as WorkspaceStateService,
+        realJwt,
+        configStub,
+        {} as unknown as SsrfGuard,
+        {} as unknown as AlertsService,
+      );
+
+      const jwtGuard = new JwtAuthGuard(realJwt, configStub, reflector);
+      const rolesGuard = new RolesGuard(reflector, prismaStub);
+
+      const memberSession = await realAdminService.createSession(workspaceId, {
+        email: 'member@acme.test',
+        role: 'MEMBER',
+      });
+      expect(memberSession.role).toBe('MEMBER');
+
+      const authorize = async (
+        controllerClass: new (...args: never[]) => unknown,
+        handlerName: string,
+        opts: { params?: Record<string, string>; headers?: Record<string, string> },
+      ): Promise<AuthenticatedRequest> => {
+        const handler = (controllerClass.prototype as Record<string, (...a: unknown[]) => unknown>)[
+          handlerName
+        ]!;
+        const request = {
+          headers: {
+            authorization: `Bearer ${memberSession.accessToken}`,
+            ...opts.headers,
+          },
+          params: opts.params ?? {},
+          body: {},
+          query: {},
+        } as unknown as AuthenticatedRequest;
+
+        const ctx = {
+          getHandler: () => handler,
+          getClass: () => controllerClass,
+          switchToHttp: () => ({ getRequest: () => request }),
+        } as unknown as ExecutionContext;
+
+        await jwtGuard.canActivate(ctx);
+        await rolesGuard.canActivate(ctx);
+        return request;
+      };
+
+      // Mutations must fail with 403 Forbidden for MEMBER:
+      await expect(
+        authorize(WorkspacesController, 'updateWorkspace', { params: { id: workspaceId } }),
+      ).rejects.toThrow(ForbiddenException);
+      await expect(
+        authorize(WorkspacesController, 'rotateSecret', { params: { id: workspaceId } }),
+      ).rejects.toThrow(ForbiddenException);
+      await expect(
+        authorize(IntegrationsController, 'deleteIntegration', {
+          params: { id: randomUUID() },
+          headers: { 'x-workspace-id': workspaceId },
+        }),
+      ).rejects.toThrow(ForbiddenException);
+      await expect(
+        authorize(RulesController, 'deleteRule', {
+          params: { id: randomUUID() },
+          headers: { 'x-workspace-id': workspaceId },
+        }),
+      ).rejects.toThrow(ForbiddenException);
+
+      // Cross-workspace token replay must also fail with 403 Forbidden:
+      await expect(
+        authorize(WorkspacesController, 'getWorkspace', { params: { id: randomUUID() } }),
+      ).rejects.toThrow(ForbiddenException);
+
+      // Read endpoints succeed and strip sensitive alertWebhookUrl for MEMBER (VIEWER):
+      const getWorkspaceMock = vi.fn().mockResolvedValue({ id: workspaceId, name: 'Acme' });
+      const wsCtrl = new WorkspacesController(
+        { getWorkspace: getWorkspaceMock } as unknown as WorkspacesService,
+        {} as unknown as ApiKeysService,
+      );
+      const wsReq = await authorize(WorkspacesController, 'getWorkspace', {
+        params: { id: workspaceId },
+      });
+      expect(wsReq.memberRole).toBe(WorkspaceRole.VIEWER);
+      await wsCtrl.getWorkspace(workspaceId, wsReq);
+      expect(getWorkspaceMock).toHaveBeenCalledWith(workspaceId, { includeAlerts: false });
+
+      const listIntegrationsMock = vi.fn().mockResolvedValue([]);
+      const integrationsCtrl = new IntegrationsController({
+        listIntegrations: listIntegrationsMock,
+      } as unknown as IntegrationsService);
+      const intReq = await authorize(IntegrationsController, 'listIntegrations', {
+        headers: { 'x-workspace-id': workspaceId },
+      });
+      await expect(integrationsCtrl.listIntegrations(intReq.workspaceId!)).resolves.toEqual([]);
+
+      const listRulesMock = vi.fn().mockResolvedValue([]);
+      const rulesCtrl = new RulesController({
+        listRules: listRulesMock,
+      } as unknown as RulesService);
+      const rulesReq = await authorize(RulesController, 'listRules', {
+        headers: { 'x-workspace-id': workspaceId },
+      });
+      await expect(rulesCtrl.listRules(rulesReq.workspaceId!)).resolves.toEqual([]);
     });
   });
 });

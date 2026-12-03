@@ -30,6 +30,9 @@ describe('RedisService', () => {
     await service.setEx('k1', 300, 'v1');
     expect(setSpy).toHaveBeenCalledWith('k1', 'v1', 'EX', 300);
 
+    await service.setPx('k1', 500, '42');
+    expect(setSpy).toHaveBeenCalledWith('k1', '42', 'PX', 500);
+
     expect(await service.del()).toBe(0);
     expect(delSpy).not.toHaveBeenCalled();
 
@@ -119,6 +122,44 @@ describe('RedisService', () => {
     await expect(service.checkSlidingWindowRateLimit('rl:src:1', 10)).rejects.toThrow(
       'Unexpected response from Redis sliding-window rate limiter script',
     );
+
+    evalSpy.mockResolvedValueOnce([1, 2]);
+    const acquired = await service.acquireConcurrencySlot(
+      'kmq:concurrency:integration:i1',
+      5,
+      60_000,
+      1_700_000_000_000,
+      'slot-1',
+    );
+    expect(acquired).toEqual({
+      acquired: true,
+      inFlight: 2,
+      slotToken: 'slot-1',
+    });
+
+    evalSpy.mockResolvedValueOnce([0, 5]);
+    const saturated = await service.acquireConcurrencySlot(
+      'kmq:concurrency:integration:i1',
+      5,
+      60_000,
+      1_700_000_000_100,
+      'slot-2',
+    );
+    expect(saturated).toEqual({
+      acquired: false,
+      inFlight: 5,
+      slotToken: 'slot-2',
+    });
+
+    evalSpy.mockResolvedValueOnce(1);
+    await expect(
+      service.releaseConcurrencySlot('kmq:concurrency:integration:i1', 'slot-1'),
+    ).resolves.toBeUndefined();
+
+    evalSpy.mockResolvedValueOnce('unexpected');
+    await expect(
+      service.acquireConcurrencySlot('kmq:concurrency:integration:i1', 5),
+    ).rejects.toThrow('Unexpected response from Redis concurrency semaphore script');
 
     client.disconnect();
   });

@@ -71,6 +71,11 @@ export class EventsController {
     description: 'Workspace sliding-window rate limit exceeded',
     type: ProblemDetailsDto,
   })
+  @ApiResponse({
+    status: 503,
+    description: 'Global delivery queue backpressure active (Retry-After: 5)',
+    type: ProblemDetailsDto,
+  })
   async ingestEvent(
     @CurrentWorkspaceId() workspaceId: string,
     @Body() dto: IngestEventDto,
@@ -114,6 +119,11 @@ export class EventsController {
   @ApiResponse({
     status: 429,
     description: 'Workspace sliding-window rate limit exceeded',
+    type: ProblemDetailsDto,
+  })
+  @ApiResponse({
+    status: 503,
+    description: 'Global delivery queue backpressure active (Retry-After: 5)',
     type: ProblemDetailsDto,
   })
   async ingestBulkEvents(

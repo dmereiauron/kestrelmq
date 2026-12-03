@@ -5,6 +5,8 @@ export interface AuthenticatedUser {
   readonly userId: string;
   readonly email: string;
   readonly sessionId: string;
+  readonly workspaceId?: string;
+  readonly role?: WorkspaceRole;
 }
 
 export interface AuthenticatedApiKey {

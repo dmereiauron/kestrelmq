@@ -25,6 +25,7 @@ import {
 import { ProviderFactory } from '../providers/provider.factory.js';
 import { CreateIntegrationDto } from './dto/create-integration.dto.js';
 import { TestIntegrationDto } from './dto/test-integration.dto.js';
+import { UpdateIntegrationDto } from './dto/update-integration.dto.js';
 import type { CircuitBreakerService } from './circuit-breaker.service.js';
 import { IntegrationsController } from './integrations.controller.js';
 import { IntegrationsService } from './integrations.service.js';
@@ -466,5 +467,105 @@ describe('IntegrationsService & IntegrationsController', () => {
     expect(
       await validate(plainToInstance(TestIntegrationDto, { target: 'ops@example.com' })),
     ).toHaveLength(0);
+  });
+
+  it('defaults maxConcurrency to 5, accepts 1..50 on create/update, and rejects out-of-range values with 400', async () => {
+    const workspaceId = randomUUID();
+    const integrationId = randomUUID();
+
+    integrationCreateMock.mockImplementation(
+      async ({ data }: { data: { maxConcurrency?: number } }) => ({
+        id: integrationId,
+        workspaceId,
+        name: 'Hook',
+        channel: IntegrationChannel.WEBHOOK,
+        provider: IntegrationProvider.CUSTOM_WEBHOOK,
+        isActive: true,
+        maxConcurrency: data.maxConcurrency,
+        pausedAt: null,
+        pausedReason: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      }),
+    );
+
+    const defaulted = await service.createIntegration(workspaceId, {
+      name: 'Default Concurrency',
+      channel: IntegrationChannel.WEBHOOK,
+      provider: IntegrationProvider.CUSTOM_WEBHOOK,
+      credentials: { url: 'https://hooks.example.com/default' },
+    });
+    expect(defaulted.maxConcurrency).toBe(5);
+
+    const custom = await service.createIntegration(workspaceId, {
+      name: 'High Concurrency',
+      channel: IntegrationChannel.WEBHOOK,
+      provider: IntegrationProvider.CUSTOM_WEBHOOK,
+      credentials: { url: 'https://hooks.example.com/high' },
+      maxConcurrency: 25,
+    });
+    expect(custom.maxConcurrency).toBe(25);
+
+    for (const invalidConcurrency of [0, -1, 51, 2.5]) {
+      await expect(
+        service.createIntegration(workspaceId, {
+          name: 'Bad Concurrency',
+          channel: IntegrationChannel.WEBHOOK,
+          provider: IntegrationProvider.CUSTOM_WEBHOOK,
+          credentials: { url: 'https://hooks.example.com/bad' },
+          maxConcurrency: invalidConcurrency,
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      await expect(
+        service.updateIntegration(workspaceId, integrationId, {
+          maxConcurrency: invalidConcurrency,
+        }),
+      ).rejects.toThrow(BadRequestException);
+    }
+
+    integrationFindFirstMock.mockResolvedValueOnce({
+      id: integrationId,
+      provider: IntegrationProvider.CUSTOM_WEBHOOK,
+    });
+    integrationUpdateMock.mockResolvedValueOnce({ id: integrationId, maxConcurrency: 50 });
+    await service.updateIntegration(workspaceId, integrationId, { maxConcurrency: 50 });
+    expect(integrationUpdateMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ data: { maxConcurrency: 50 } }),
+    );
+
+    expect(
+      await validate(
+        plainToInstance(CreateIntegrationDto, {
+          name: 'Valid Range',
+          channel: IntegrationChannel.WEBHOOK,
+          provider: IntegrationProvider.CUSTOM_WEBHOOK,
+          credentials: { url: 'https://hooks.example.com/ok' },
+          maxConcurrency: 1,
+        }),
+      ),
+    ).toHaveLength(0);
+    expect(
+      (
+        await validate(
+          plainToInstance(CreateIntegrationDto, {
+            name: 'Too Low',
+            channel: IntegrationChannel.WEBHOOK,
+            provider: IntegrationProvider.CUSTOM_WEBHOOK,
+            credentials: { url: 'https://hooks.example.com/low' },
+            maxConcurrency: 0,
+          }),
+        )
+      ).length,
+    ).toBeGreaterThan(0);
+    expect(
+      (
+        await validate(
+          plainToInstance(UpdateIntegrationDto, {
+            maxConcurrency: 51,
+          }),
+        )
+      ).length,
+    ).toBeGreaterThan(0);
   });
 });

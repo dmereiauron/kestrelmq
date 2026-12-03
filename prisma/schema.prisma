@@ -173,6 +173,8 @@ model Integration {
   iv                   String
   authTag              String              @map("auth_tag")
   isActive             Boolean             @default(true) @map("is_active")
+  /// Maximum concurrent in-flight deliveries for this integration (1..50; null falls back to 5).
+  maxConcurrency       Int?                @default(5) @map("max_concurrency")
   /// Set when the circuit breaker auto-paused this integration (`is_active` is flipped to false).
   pausedAt             DateTime?           @map("paused_at")
   pausedReason         String?             @map("paused_reason")

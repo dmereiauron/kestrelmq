@@ -3,6 +3,7 @@ import { Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { ConnectionOptions } from 'bullmq';
 import type { EnvConfig } from '../../config/env.validation.js';
+import { QueueBackpressureService } from './queue-backpressure.service.js';
 import {
   ALERTS_QUEUE,
   DEFAULT_DELIVERY_MAX_ATTEMPTS,
@@ -97,6 +98,7 @@ export function buildBullConnectionOptions(redisUrl: string): ConnectionOptions 
       },
     ),
   ],
-  exports: [BullModule],
+  providers: [QueueBackpressureService],
+  exports: [BullModule, QueueBackpressureService],
 })
 export class QueueModule {}

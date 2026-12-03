@@ -25,7 +25,10 @@ import {
 } from '../../generated/prisma/enums.js';
 import { AlertsService } from '../alerts/alerts.service.js';
 import { CircuitBreakerService } from '../integrations/circuit-breaker.service.js';
-import { IntegrationsService } from '../integrations/integrations.service.js';
+import {
+  DEFAULT_INTEGRATION_MAX_CONCURRENCY,
+  IntegrationsService,
+} from '../integrations/integrations.service.js';
 import {
   ProviderConfigurationError,
   ProviderDeliveryError,
@@ -41,6 +44,12 @@ import { computeBackoffDelayMs, kestrelBackoffStrategy } from './utils/backoff.u
 
 const MAX_STORED_RESPONSE_BODY_CHARS = 16_384;
 const INBOUND_EGRESS_WINDOW_MS = 1_000;
+export const INTEGRATION_CONCURRENCY_DELAY_MS = 1_000 as const;
+export const INTEGRATION_CONCURRENCY_SAFETY_TTL_MS = 60_000 as const;
+
+export function integrationConcurrencyKey(integrationId: string): string {
+  return `kmq:concurrency:integration:${integrationId}`;
+}
 
 interface WorkspaceSigningFields {
   readonly webhookSigningSecret: string;
@@ -260,111 +269,175 @@ export class DeliveryProcessor extends WorkerHost {
       }
     }
 
-    const attemptNumber = Math.max(delivery.attemptCount + 1, job.attemptsMade + 1);
-    const maxAllowedAttempts = job.opts.attempts ?? delivery.maxAttempts;
-    const payloadObj = asPlainObject(delivery.event.payload);
-    const recipientObj = asOptionalPlainObject(delivery.event.recipient);
+    let acquiredConcurrency: { readonly key: string; readonly slotToken: string } | null = null;
+    if (delivery.event.direction === EventDirection.OUTBOUND && delivery.integration?.isActive) {
+      const maxConcurrency =
+        delivery.integration.maxConcurrency ?? DEFAULT_INTEGRATION_MAX_CONCURRENCY;
+      const concurrencyKey = integrationConcurrencyKey(delivery.integration.id);
+      const slot = await this.#redisService.acquireConcurrencySlot(
+        concurrencyKey,
+        maxConcurrency,
+        INTEGRATION_CONCURRENCY_SAFETY_TTL_MS,
+      );
 
-    const requestSnapshot: Record<string, unknown> = {
-      eventId: delivery.event.id,
-      eventName: delivery.event.eventName,
-      direction: delivery.event.direction,
-      payload: payloadObj,
-    };
+      if (!slot.acquired) {
+        if (typeof job.moveToDelayed === 'function') {
+          await job.moveToDelayed(Date.now() + INTEGRATION_CONCURRENCY_DELAY_MS, token);
+        }
+        throw new DelayedError();
+      }
 
-    // Atomic claim: only one job can move the row into PROCESSING, so duplicates never send twice.
-    const claim = await this.#prismaService.delivery.updateMany({
-      where: { id: delivery.id, status: { in: [...CLAIMABLE_STATUSES] } },
-      data: { status: DeliveryStatus.PROCESSING, nextRetryAt: null },
-    });
-    if (claim.count === 0) {
-      this.#logger.debug(`Skipping delivery already claimed or finished: ${delivery.id}`);
-      return;
+      acquiredConcurrency = { key: concurrencyKey, slotToken: slot.slotToken };
     }
 
-    const startedAt = performance.now();
-
     try {
-      const sendResult =
-        delivery.event.direction === EventDirection.INBOUND
-          ? await this.#executeInboundForwarding(delivery, payloadObj, requestSnapshot)
-          : await this.#executeOutboundDelivery(
-              delivery,
-              payloadObj,
-              recipientObj,
-              requestSnapshot,
-            );
+      const attemptNumber = Math.max(delivery.attemptCount + 1, job.attemptsMade + 1);
+      const maxAllowedAttempts = job.opts.attempts ?? delivery.maxAttempts;
+      const payloadObj = asPlainObject(delivery.event.payload);
+      const recipientObj = asOptionalPlainObject(delivery.event.recipient);
 
-      const safeRequestPayload = toSafePrismaJsonObject(requestSnapshot);
+      const requestSnapshot: Record<string, unknown> = {
+        eventId: delivery.event.id,
+        eventName: delivery.event.eventName,
+        direction: delivery.event.direction,
+        payload: payloadObj,
+      };
 
-      await this.#prismaService.$transaction(async (tx) => {
-        await tx.deliveryAttempt.create({
-          data: {
+      // Atomic claim: only one job can move the row into PROCESSING, so duplicates never send twice.
+      const claim = await this.#prismaService.delivery.updateMany({
+        where: { id: delivery.id, status: { in: [...CLAIMABLE_STATUSES] } },
+        data: { status: DeliveryStatus.PROCESSING, nextRetryAt: null },
+      });
+      if (claim.count === 0) {
+        this.#logger.debug(`Skipping delivery already claimed or finished: ${delivery.id}`);
+        return;
+      }
+
+      const startedAt = performance.now();
+
+      try {
+        const sendResult =
+          delivery.event.direction === EventDirection.INBOUND
+            ? await this.#executeInboundForwarding(delivery, payloadObj, requestSnapshot)
+            : await this.#executeOutboundDelivery(
+                delivery,
+                payloadObj,
+                recipientObj,
+                requestSnapshot,
+              );
+
+        const safeRequestPayload = toSafePrismaJsonObject(requestSnapshot);
+
+        await this.#prismaService.$transaction(async (tx) => {
+          await tx.deliveryAttempt.create({
+            data: {
+              deliveryId: delivery.id,
+              attemptNumber,
+              requestPayload: safeRequestPayload,
+              responseStatus: sendResult.statusCode,
+              responseBody: sanitizeResponseBody(sendResult.responseBody),
+              errorMessage: null,
+              durationMs: sendResult.durationMs,
+            },
+          });
+
+          await tx.delivery.update({
+            where: { id: delivery.id },
+            data: {
+              status: DeliveryStatus.DELIVERED,
+              attemptCount: attemptNumber,
+              deliveredAt: new Date(),
+              nextRetryAt: null,
+            },
+          });
+        });
+
+        await this.#usageReporter.recordDelivery(delivery.workspaceId);
+
+        if (delivery.event.direction === EventDirection.OUTBOUND && delivery.integration) {
+          await this.#circuitBreaker.reset(delivery.integration.id);
+        }
+      } catch (error: unknown) {
+        if (error instanceof DelayedError) {
+          throw error;
+        }
+
+        const fallbackDurationMs = Math.max(0, Math.round(performance.now() - startedAt));
+        const classified = classifyDeliveryError(error, fallbackDurationMs);
+        if (error instanceof ProviderSsrfBlockedError) {
+          this.#logger.warn(
+            JSON.stringify({
+              audit: 'ssrf.delivery_blocked',
+              deliveryId: delivery.id,
+              workspaceId: delivery.workspaceId,
+              eventId: delivery.eventId,
+              reason: error.reason,
+              hostname: error.hostname,
+              blockedAddress: error.blockedAddress,
+              attemptNumber,
+            }),
+          );
+        }
+        const safeRequestPayload = toSafePrismaJsonObject(requestSnapshot);
+
+        if (
+          delivery.event.direction === EventDirection.OUTBOUND &&
+          delivery.integration &&
+          countsTowardCircuitBreaker(error)
+        ) {
+          await this.#circuitBreaker.recordFailure(
+            {
+              id: delivery.integration.id,
+              workspaceId: delivery.workspaceId,
+              name: delivery.integration.name,
+            },
+            classified.message,
+          );
+        }
+
+        if (!classified.retryable) {
+          await this.#recordFailedAttempt({
             deliveryId: delivery.id,
             attemptNumber,
             requestPayload: safeRequestPayload,
-            responseStatus: sendResult.statusCode,
-            responseBody: sanitizeResponseBody(sendResult.responseBody),
-            errorMessage: null,
-            durationMs: sendResult.durationMs,
-          },
-        });
-
-        await tx.delivery.update({
-          where: { id: delivery.id },
-          data: {
-            status: DeliveryStatus.DELIVERED,
-            attemptCount: attemptNumber,
-            deliveredAt: new Date(),
+            status: DeliveryStatus.FAILED,
             nextRetryAt: null,
-          },
-        });
-      });
+            classified,
+          });
 
-      await this.#usageReporter.recordDelivery(delivery.workspaceId);
-
-      if (delivery.event.direction === EventDirection.OUTBOUND && delivery.integration) {
-        await this.#circuitBreaker.reset(delivery.integration.id);
-      }
-    } catch (error: unknown) {
-      if (error instanceof DelayedError) {
-        throw error;
-      }
-
-      const fallbackDurationMs = Math.max(0, Math.round(performance.now() - startedAt));
-      const classified = classifyDeliveryError(error, fallbackDurationMs);
-      if (error instanceof ProviderSsrfBlockedError) {
-        this.#logger.warn(
-          JSON.stringify({
-            audit: 'ssrf.delivery_blocked',
+          await this.#enqueueDlqSafely({
             deliveryId: delivery.id,
             workspaceId: delivery.workspaceId,
             eventId: delivery.eventId,
-            reason: error.reason,
-            hostname: error.hostname,
-            blockedAddress: error.blockedAddress,
+            errorMessage: classified.message,
+            statusCode: classified.statusCode,
+            attemptsMade: attemptNumber,
+            failedAt: new Date().toISOString(),
+          });
+
+          await this.#alertDeadLetter(delivery, classified.message);
+
+          throw new UnrecoverableError(classified.message);
+        }
+
+        const hasRemainingRetries = attemptNumber < maxAllowedAttempts;
+
+        if (hasRemainingRetries) {
+          const nextDelayMs = computeBackoffDelayMs(attemptNumber);
+          const nextRetryAt = new Date(Date.now() + nextDelayMs);
+
+          await this.#recordFailedAttempt({
+            deliveryId: delivery.id,
             attemptNumber,
-          }),
-        );
-      }
-      const safeRequestPayload = toSafePrismaJsonObject(requestSnapshot);
+            requestPayload: safeRequestPayload,
+            status: DeliveryStatus.RETRYING,
+            nextRetryAt,
+            classified,
+          });
 
-      if (
-        delivery.event.direction === EventDirection.OUTBOUND &&
-        delivery.integration &&
-        countsTowardCircuitBreaker(error)
-      ) {
-        await this.#circuitBreaker.recordFailure(
-          {
-            id: delivery.integration.id,
-            workspaceId: delivery.workspaceId,
-            name: delivery.integration.name,
-          },
-          classified.message,
-        );
-      }
+          throw error instanceof Error ? error : new Error(classified.message);
+        }
 
-      if (!classified.retryable) {
         await this.#recordFailedAttempt({
           deliveryId: delivery.id,
           attemptNumber,
@@ -386,49 +459,15 @@ export class DeliveryProcessor extends WorkerHost {
 
         await this.#alertDeadLetter(delivery, classified.message);
 
-        throw new UnrecoverableError(classified.message);
-      }
-
-      const hasRemainingRetries = attemptNumber < maxAllowedAttempts;
-
-      if (hasRemainingRetries) {
-        const nextDelayMs = computeBackoffDelayMs(attemptNumber);
-        const nextRetryAt = new Date(Date.now() + nextDelayMs);
-
-        await this.#recordFailedAttempt({
-          deliveryId: delivery.id,
-          attemptNumber,
-          requestPayload: safeRequestPayload,
-          status: DeliveryStatus.RETRYING,
-          nextRetryAt,
-          classified,
-        });
-
         throw error instanceof Error ? error : new Error(classified.message);
       }
-
-      await this.#recordFailedAttempt({
-        deliveryId: delivery.id,
-        attemptNumber,
-        requestPayload: safeRequestPayload,
-        status: DeliveryStatus.FAILED,
-        nextRetryAt: null,
-        classified,
-      });
-
-      await this.#enqueueDlqSafely({
-        deliveryId: delivery.id,
-        workspaceId: delivery.workspaceId,
-        eventId: delivery.eventId,
-        errorMessage: classified.message,
-        statusCode: classified.statusCode,
-        attemptsMade: attemptNumber,
-        failedAt: new Date().toISOString(),
-      });
-
-      await this.#alertDeadLetter(delivery, classified.message);
-
-      throw error instanceof Error ? error : new Error(classified.message);
+    } finally {
+      if (acquiredConcurrency !== null) {
+        await this.#releaseConcurrencySlotSafely(
+          acquiredConcurrency.key,
+          acquiredConcurrency.slotToken,
+        );
+      }
     }
   }
 
@@ -621,6 +660,18 @@ export class DeliveryProcessor extends WorkerHost {
       eventName: delivery.event.eventName,
       error: errorMessage,
     });
+  }
+
+  async #releaseConcurrencySlotSafely(key: string, slotToken: string): Promise<void> {
+    try {
+      await this.#redisService.releaseConcurrencySlot(key, slotToken);
+    } catch (error: unknown) {
+      this.#logger.warn(
+        `Failed to release integration concurrency slot (${key}): ${
+          error instanceof Error ? error.message : 'unknown error'
+        }`,
+      );
+    }
   }
 
   async #enqueueDlqSafely(payload: DlqJobPayload): Promise<void> {

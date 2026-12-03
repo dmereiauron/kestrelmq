@@ -65,6 +65,11 @@ export class InboundGatewayController {
     type: ProblemDetailsDto,
   })
   @ApiResponse({ status: 404, description: 'Inbound source slug not found', type: ProblemDetailsDto })
+  @ApiResponse({
+    status: 503,
+    description: 'Global delivery queue backpressure active (Retry-After: 5)',
+    type: ProblemDetailsDto,
+  })
   async receiveWebhook(
     @Param('sourceSlug') sourceSlug: string,
     @Req() request: RawBodyRequest<AuthenticatedRequest>,

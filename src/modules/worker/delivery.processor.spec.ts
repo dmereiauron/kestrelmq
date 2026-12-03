@@ -32,7 +32,12 @@ import { RulesService } from '../rules/rules.service.js';
 import { TemplatesService } from '../templates/templates.service.js';
 import type { UsageReporterService } from '../usage-reporter/usage-reporter.service.js';
 import type { AlertsService } from '../alerts/alerts.service.js';
-import { DeliveryProcessor } from './delivery.processor.js';
+import {
+  DeliveryProcessor,
+  INTEGRATION_CONCURRENCY_DELAY_MS,
+  INTEGRATION_CONCURRENCY_SAFETY_TTL_MS,
+  integrationConcurrencyKey,
+} from './delivery.processor.js';
 
 const dlqAlertMock = vi.fn().mockResolvedValue(undefined);
 
@@ -62,6 +67,8 @@ describe('DeliveryProcessor (@Processor("deliveries"))', () => {
   let claimMock: ReturnType<typeof vi.fn>;
   let attemptCreateMock: ReturnType<typeof vi.fn>;
   let egressRateLimitMock: ReturnType<typeof vi.fn>;
+  let acquireConcurrencyMock: ReturnType<typeof vi.fn>;
+  let releaseConcurrencyMock: ReturnType<typeof vi.fn>;
   let decryptCredentialsMock: ReturnType<typeof vi.fn>;
   let providerSendMock: ReturnType<typeof vi.fn>;
   let dlqAddMock: ReturnType<typeof vi.fn>;
@@ -104,8 +111,16 @@ describe('DeliveryProcessor (@Processor("deliveries"))', () => {
       currentCount: 1,
       retryAfterMs: 0,
     });
+    acquireConcurrencyMock = vi.fn().mockResolvedValue({
+      acquired: true,
+      inFlight: 1,
+      slotToken: 'slot-token-default',
+    });
+    releaseConcurrencyMock = vi.fn().mockResolvedValue(undefined);
     const redisService = {
       checkSlidingWindowRateLimit: egressRateLimitMock,
+      acquireConcurrencySlot: acquireConcurrencyMock,
+      releaseConcurrencySlot: releaseConcurrencyMock,
     } as unknown as RedisService;
 
     decryptCredentialsMock = vi.fn();
@@ -897,6 +912,183 @@ describe('DeliveryProcessor (@Processor("deliveries"))', () => {
         (providerSendMock.mock.calls[0]![0] as { metadata: { previousSigningSecret?: string } }).metadata
           .previousSigningSecret,
       ).toBeUndefined();
+    });
+  });
+
+  describe('per-integration concurrency throttling', () => {
+    it('re-delays outbound job by 1000ms without claiming, sending, or counting a failed attempt when integration is at maxConcurrency', async () => {
+      const workspaceId = randomUUID();
+      const eventId = randomUUID();
+      const deliveryId = randomUUID();
+      const integrationId = randomUUID();
+
+      deliveryFindUniqueMock.mockResolvedValueOnce({
+        id: deliveryId,
+        workspaceId,
+        eventId,
+        status: DeliveryStatus.PENDING,
+        attemptCount: 0,
+        maxAttempts: 5,
+        workspace: {
+          webhookSigningSecret: 'whsec_test',
+          previousSigningSecretEncrypted: null,
+          previousSigningSecretExpiresAt: null,
+          alertWebhookUrl: null,
+          dlqAlertsEnabled: true,
+        },
+        event: {
+          id: eventId,
+          eventName: 'order.paid',
+          direction: EventDirection.OUTBOUND,
+          recipient: {},
+          payload: { orderId: 'ORD-THROTTLED' },
+          inboundSource: null,
+        },
+        routingRule: null,
+        integration: {
+          id: integrationId,
+          name: 'Slow Downstream',
+          channel: IntegrationChannel.WEBHOOK,
+          provider: IntegrationProvider.CUSTOM_WEBHOOK,
+          encryptedCredentials: 'enc',
+          iv: 'iv',
+          authTag: 'tag',
+          isActive: true,
+          maxConcurrency: 2,
+        },
+      });
+
+      acquireConcurrencyMock.mockResolvedValueOnce({
+        acquired: false,
+        inFlight: 2,
+        slotToken: 'slot-rejected',
+      });
+
+      const moveToDelayedSpy = vi.fn().mockResolvedValue(undefined);
+      const job = makeJob(
+        { deliveryId, workspaceId, eventId },
+        { moveToDelayed: moveToDelayedSpy },
+      );
+
+      const beforeMs = Date.now();
+      await expect(processor.process(job, 'worker-lock-token')).rejects.toThrow(DelayedError);
+      const afterMs = Date.now();
+
+      expect(acquireConcurrencyMock).toHaveBeenCalledWith(
+        integrationConcurrencyKey(integrationId),
+        2,
+        INTEGRATION_CONCURRENCY_SAFETY_TTL_MS,
+      );
+      expect(moveToDelayedSpy).toHaveBeenCalledOnce();
+      const [delayedUntil, passedToken] = moveToDelayedSpy.mock.calls[0] as [number, string];
+      expect(delayedUntil).toBeGreaterThanOrEqual(beforeMs + INTEGRATION_CONCURRENCY_DELAY_MS);
+      expect(delayedUntil).toBeLessThanOrEqual(afterMs + INTEGRATION_CONCURRENCY_DELAY_MS);
+      expect(passedToken).toBe('worker-lock-token');
+
+      expect(claimMock).not.toHaveBeenCalled();
+      expect(providerSendMock).not.toHaveBeenCalled();
+      expect(attemptCreateMock).not.toHaveBeenCalled();
+      expect(deliveryUpdateMock).not.toHaveBeenCalled();
+      expect(breakerFailureMock).not.toHaveBeenCalled();
+      expect(releaseConcurrencyMock).not.toHaveBeenCalled();
+    });
+
+    it('falls back to default maxConcurrency=5 and releases the Redis concurrency slot on both success and failure', async () => {
+      const workspaceId = randomUUID();
+      const eventId = randomUUID();
+      const deliveryId = randomUUID();
+      const integrationId = randomUUID();
+
+      const baseRecord = {
+        id: deliveryId,
+        workspaceId,
+        eventId,
+        status: DeliveryStatus.PENDING,
+        attemptCount: 0,
+        maxAttempts: 5,
+        workspace: {
+          webhookSigningSecret: 'whsec_test',
+          previousSigningSecretEncrypted: null,
+          previousSigningSecretExpiresAt: null,
+          alertWebhookUrl: null,
+          dlqAlertsEnabled: true,
+        },
+        event: {
+          id: eventId,
+          eventName: 'order.paid',
+          direction: EventDirection.OUTBOUND,
+          recipient: {},
+          payload: { orderId: 'ORD-OK' },
+          inboundSource: null,
+        },
+        routingRule: null,
+        integration: {
+          id: integrationId,
+          name: 'Default Hook',
+          channel: IntegrationChannel.WEBHOOK,
+          provider: IntegrationProvider.CUSTOM_WEBHOOK,
+          encryptedCredentials: 'enc',
+          iv: 'iv',
+          authTag: 'tag',
+          isActive: true,
+          maxConcurrency: null,
+        },
+      };
+
+      decryptCredentialsMock.mockReturnValue({ url: 'https://hooks.example.com/ok' });
+
+      // 1. Success path releases slot
+      acquireConcurrencyMock.mockResolvedValueOnce({
+        acquired: true,
+        inFlight: 1,
+        slotToken: 'slot-success',
+      });
+      deliveryFindUniqueMock.mockResolvedValueOnce(baseRecord);
+      providerSendMock.mockResolvedValueOnce({
+        provider: IntegrationProvider.CUSTOM_WEBHOOK,
+        statusCode: 200,
+        responseBody: 'ok',
+        durationMs: 12,
+      });
+
+      await processor.process(makeJob({ deliveryId, workspaceId, eventId }));
+
+      expect(acquireConcurrencyMock).toHaveBeenCalledWith(
+        `kmq:concurrency:integration:${integrationId}`,
+        5,
+        INTEGRATION_CONCURRENCY_SAFETY_TTL_MS,
+      );
+      expect(releaseConcurrencyMock).toHaveBeenCalledWith(
+        `kmq:concurrency:integration:${integrationId}`,
+        'slot-success',
+      );
+
+      // 2. Failure path also releases slot in finally
+      releaseConcurrencyMock.mockClear();
+      acquireConcurrencyMock.mockResolvedValueOnce({
+        acquired: true,
+        inFlight: 1,
+        slotToken: 'slot-failure',
+      });
+      deliveryFindUniqueMock.mockResolvedValueOnce(baseRecord);
+      providerSendMock.mockRejectedValueOnce(
+        new ProviderDeliveryError({
+          provider: IntegrationProvider.CUSTOM_WEBHOOK,
+          message: 'HTTP 502',
+          retryable: true,
+          statusCode: 502,
+          responseBody: 'Bad Gateway',
+          durationMs: 40,
+        }),
+      );
+
+      await expect(
+        processor.process(makeJob({ deliveryId, workspaceId, eventId })),
+      ).rejects.toThrow('HTTP 502');
+      expect(releaseConcurrencyMock).toHaveBeenCalledWith(
+        `kmq:concurrency:integration:${integrationId}`,
+        'slot-failure',
+      );
     });
   });
 });

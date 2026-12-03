@@ -65,6 +65,10 @@ export class RolesGuard implements CanActivate {
       throw new BadRequestException('A valid workspace UUID is required');
     }
 
+    if (request.user.workspaceId !== undefined && request.user.workspaceId !== workspaceId) {
+      throw new ForbiddenException('Access token is not scoped to this workspace');
+    }
+
     const membership = await this.#prismaService.workspaceMember.findUnique({
       where: {
         workspaceId_userId: {
@@ -75,14 +79,24 @@ export class RolesGuard implements CanActivate {
       select: { role: true },
     });
 
+    if (!membership) {
+      throw new ForbiddenException('Insufficient workspace permissions');
+    }
+
+    const tokenRole = request.user.role;
+    const effectiveRole =
+      tokenRole !== undefined && ROLE_WEIGHT[tokenRole] < ROLE_WEIGHT[membership.role]
+        ? tokenRole
+        : membership.role;
+
     const minRequiredWeight = Math.min(...requiredRoles.map((role) => ROLE_WEIGHT[role]));
 
-    if (!membership || ROLE_WEIGHT[membership.role] < minRequiredWeight) {
+    if (ROLE_WEIGHT[effectiveRole] < minRequiredWeight) {
       throw new ForbiddenException('Insufficient workspace permissions');
     }
 
     request.workspaceId = workspaceId;
-    request.memberRole = membership.role;
+    request.memberRole = effectiveRole;
 
     return true;
   }

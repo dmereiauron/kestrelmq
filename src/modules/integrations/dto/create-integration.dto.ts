@@ -2,12 +2,15 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsBoolean,
   IsEnum,
+  IsInt,
   IsNotEmptyObject,
   IsObject,
   IsOptional,
   IsString,
   IsUUID,
+  Max,
   MaxLength,
+  Min,
   MinLength,
 } from 'class-validator';
 import { IntegrationChannel, IntegrationProvider } from '../../../generated/prisma/enums.js';
@@ -68,4 +71,17 @@ export class CreateIntegrationDto {
   @IsOptional()
   @IsBoolean()
   isActive?: boolean;
+
+  @ApiPropertyOptional({
+    example: 5,
+    default: 5,
+    minimum: 1,
+    maximum: 50,
+    description: 'Maximum concurrent in-flight deliveries for this integration (1..50)',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(50)
+  maxConcurrency?: number;
 }
