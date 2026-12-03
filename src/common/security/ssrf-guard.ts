@@ -70,6 +70,11 @@ export interface SsrfValidationOptions {
    * owning workspace skips the address block-list; every other path on that origin stays fully guarded.
    */
   readonly sandboxSinkOrigin?: string;
+  /**
+   * Origin this process uses to reach the API when `sandboxSinkOrigin` is not routable from it (e.g. a worker
+   * container). Applies only to URLs that already qualify for the sandbox exemption.
+   */
+  readonly sandboxSinkInternalOrigin?: string;
   /** Workspace on whose behalf the target is contacted. Without it no sandbox exemption applies. */
   readonly workspaceId?: string;
 }
@@ -341,12 +346,15 @@ export async function resolveAndValidateTarget(
   candidate: string,
   options: SsrfValidationOptions = {},
 ): Promise<ValidatedTarget> {
-  const url = parseSafeUrlShape(candidate);
+  const requested = parseSafeUrlShape(candidate);
+  assertNotForeignSandboxSink(requested, options);
+  const isOwnSink = isSandboxSinkUrl(requested, options.sandboxSinkOrigin, options.workspaceId);
+  const url =
+    isOwnSink && options.sandboxSinkInternalOrigin !== undefined
+      ? new URL(`${requested.pathname}${requested.search}`, options.sandboxSinkInternalOrigin)
+      : requested;
   const hostname = stripIpv6Brackets(url.hostname);
-  assertNotForeignSandboxSink(url, options);
-  const allowPrivate =
-    options.allowPrivateTargets === true ||
-    isSandboxSinkUrl(url, options.sandboxSinkOrigin, options.workspaceId);
+  const allowPrivate = options.allowPrivateTargets === true || isOwnSink;
 
   let resolved: ResolvedAddress[];
   if (isIP(hostname) !== 0) {
@@ -424,6 +432,7 @@ export class SsrfGuard {
   readonly #logger = new Logger(SsrfGuard.name);
   readonly #allowPrivateTargets: boolean;
   readonly #sandboxSinkOrigin: string | undefined;
+  readonly #sandboxSinkInternalOrigin: string | undefined;
 
   constructor(configService: ConfigService<EnvConfig, true>) {
     this.#allowPrivateTargets =
@@ -431,6 +440,9 @@ export class SsrfGuard {
     const publicApiUrl: unknown = configService.get('PUBLIC_API_URL', { infer: true });
     this.#sandboxSinkOrigin =
       typeof publicApiUrl === 'string' && publicApiUrl.length > 0 ? publicApiUrl : undefined;
+    const internalUrl: unknown = configService.get('SANDBOX_INTERNAL_URL', { infer: true });
+    this.#sandboxSinkInternalOrigin =
+      typeof internalUrl === 'string' && internalUrl.length > 0 ? internalUrl : undefined;
     if (this.#allowPrivateTargets) {
       this.#logger.warn(
         'ALLOW_PRIVATE_WEBHOOK_TARGETS is enabled: SSRF address block-list is bypassed (dev/test only).',
@@ -447,6 +459,9 @@ export class SsrfGuard {
       ...(workspaceId !== undefined ? { workspaceId } : {}),
       allowPrivateTargets: this.#allowPrivateTargets,
       ...(this.#sandboxSinkOrigin !== undefined ? { sandboxSinkOrigin: this.#sandboxSinkOrigin } : {}),
+      ...(this.#sandboxSinkInternalOrigin !== undefined
+        ? { sandboxSinkInternalOrigin: this.#sandboxSinkInternalOrigin }
+        : {}),
     });
   }
 }

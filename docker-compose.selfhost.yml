@@ -15,6 +15,8 @@ x-core-env: &core-env
   CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
   COOKIE_SAMESITE: ${COOKIE_SAMESITE:-lax}
   PUBLIC_API_URL: ${NEXT_PUBLIC_CORE_API_URL:-http://localhost:8080}
+  # Sandbox sink deliveries travel over the Compose network: localhost in the worker is the worker itself.
+  SANDBOX_INTERNAL_URL: http://core-api:8080
 
 # Passes optional tuning variables (RETENTION_DAYS, RATE_LIMIT_*, ...) through to Core.
 x-core-env-file: &core-env-file
