@@ -26,6 +26,7 @@ import {
   SWAGGER_API_KEY_AUTH,
   SWAGGER_BEARER_AUTH,
 } from '../../common/swagger/api-workspace-header.decorator.js';
+import { resolveRestTriggerSource } from '../../common/utils/trigger-source.util.js';
 import { ProblemDetailsDto } from '../../common/swagger/problem-details.dto.js';
 import { type BulkIngestResponse, BulkEventsService } from './bulk-events.service.js';
 import { IngestEventDto } from './dto/ingest-event.dto.js';
@@ -80,11 +81,13 @@ export class EventsController {
     @CurrentWorkspaceId() workspaceId: string,
     @Body() dto: IngestEventDto,
     @Headers('idempotency-key') idempotencyKeyHeader: string | undefined,
+    @Req() request: AuthenticatedRequest,
   ): Promise<IngestEventResponse> {
     return this.#ingestionService.ingestEvent(
       workspaceId,
       dto,
       idempotencyKeyHeader,
+      resolveRestTriggerSource(request),
     );
   }
 
@@ -130,6 +133,8 @@ export class EventsController {
     @CurrentWorkspaceId() workspaceId: string,
     @Req() request: AuthenticatedRequest,
   ): Promise<BulkIngestResponse> {
-    return this.#bulkEventsService.ingestMultipartStream(workspaceId, request);
+    return this.#bulkEventsService.ingestMultipartStream(workspaceId, request, {
+      triggeredBy: resolveRestTriggerSource(request),
+    });
   }
 }

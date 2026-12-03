@@ -15,6 +15,7 @@ import {
   EventDirection,
   type IntegrationChannel,
   type IntegrationProvider,
+  type TriggerSource,
 } from '../../generated/prisma/enums.js';
 import type { ListDeliveriesQueryDto } from './dto/list-deliveries-query.dto.js';
 import { decodeDeliveryCursor, encodeDeliveryCursor } from './utils/delivery-cursor.util.js';
@@ -36,6 +37,7 @@ export interface DeliveryListItem {
   readonly routingRuleId: string | null;
   readonly integrationId: string | null;
   readonly status: DeliveryStatus;
+  readonly triggeredBy: TriggerSource;
   readonly attemptCount: number;
   readonly maxAttempts: number;
   readonly nextRetryAt: Date | null;
@@ -267,6 +269,7 @@ export class DeliveriesService {
       routingRuleId: delivery.routingRuleId,
       integrationId: delivery.integrationId,
       status: delivery.status,
+      triggeredBy: delivery.triggeredBy,
       attemptCount: delivery.attemptCount,
       maxAttempts: delivery.maxAttempts,
       nextRetryAt: delivery.nextRetryAt,
@@ -303,6 +306,7 @@ export class DeliveriesService {
   async replayDelivery(
     workspaceId: string,
     deliveryId: string,
+    triggeredBy: TriggerSource = 'api',
   ): Promise<ReplayDeliveryResponse> {
     const existing = await this.#prismaService.delivery.findFirst({
       where: {
@@ -334,6 +338,7 @@ export class DeliveriesService {
       data: {
         status: DeliveryStatus.PENDING,
         nextRetryAt: null,
+        triggeredBy,
       },
       select: {
         id: true,

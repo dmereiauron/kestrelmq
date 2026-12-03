@@ -36,8 +36,7 @@ import {
   DeliveryProcessor,
   INTEGRATION_CONCURRENCY_DELAY_MS,
   INTEGRATION_CONCURRENCY_SAFETY_TTL_MS,
-  integrationConcurrencyKey,
-} from './delivery.processor.js';
+  integrationConcurrencyKey, recordSignedRequest } from './delivery.processor.js';
 
 const dlqAlertMock = vi.fn().mockResolvedValue(undefined);
 
@@ -352,6 +351,8 @@ describe('DeliveryProcessor (@Processor("deliveries"))', () => {
         eventId,
         eventName: 'github.push',
         deliveryId,
+        workspaceId,
+        onSigned: expect.any(Function),
         workspaceSigningSecret: signingSecret,
       },
     });
@@ -1090,5 +1091,21 @@ describe('DeliveryProcessor (@Processor("deliveries"))', () => {
         'slot-failure',
       );
     });
+  });
+});
+
+describe('recordSignedRequest', () => {
+  const headers = { 'x-kestrelmq-signature': 'v1=ab', 'x-kestrelmq-timestamp': '1' };
+
+  it('keeps the exact signed bytes when nothing is sensitive', () => {
+    const snapshot: Record<string, unknown> = {};
+    recordSignedRequest(snapshot)({ headers, rawBody: '{ "a": 1 }' });
+    expect(snapshot['signedRequest']).toEqual({ headers, rawBody: '{ "a": 1 }', rawBodyRedacted: false });
+  });
+
+  it('masks and flags a body carrying secrets', () => {
+    const snapshot: Record<string, unknown> = {};
+    recordSignedRequest(snapshot)({ headers, rawBody: '{"apiKey":"leak-me"}' });
+    expect(snapshot['signedRequest']).toEqual({ headers, rawBody: '{"apiKey":"[REDACTED]"}', rawBodyRedacted: true });
   });
 });

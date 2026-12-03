@@ -155,6 +155,7 @@ describe('IngestionService & EventsController', () => {
         workspaceId,
         { event: 'order.paid', payload: { amount: 1 }, recipient: { email: 'a@b.co' } },
         'idem-bp-1',
+      { headers: {} } as never,
       )
       .catch((e: unknown) => e);
 
@@ -275,6 +276,7 @@ describe('IngestionService & EventsController', () => {
         payload: { orderId: 'ord_100', amount: 79.5 },
       },
       'idem-order-1',
+      { headers: {} } as never,
     );
 
     expect(result.eventId).toBe(eventId);
@@ -447,6 +449,7 @@ describe('IngestionService & EventsController', () => {
       workspaceId,
       { event: 'order.paid', payload: { orderId: 'ord_1' } },
       'dup-key-1',
+      { headers: {} } as never,
     );
 
     expect(replay.idempotentReplay).toBe(true);
@@ -464,6 +467,7 @@ describe('IngestionService & EventsController', () => {
       workspaceId,
       { event: 'order.paid', payload: { orderId: 'ord_1' } },
       'dup-key-1',
+      { headers: {} } as never,
     );
 
     expect(pgRecovered.idempotentReplay).toBe(true);

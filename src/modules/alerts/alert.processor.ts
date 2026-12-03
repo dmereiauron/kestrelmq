@@ -56,7 +56,7 @@ export class AlertProcessor extends WorkerHost {
 
     let target;
     try {
-      target = await this.#ssrfGuard.resolveAndValidate(workspace.alertWebhookUrl);
+      target = await this.#ssrfGuard.resolveAndValidate(workspace.alertWebhookUrl, event.workspaceId);
     } catch (error: unknown) {
       if (error instanceof SsrfViolationError) {
         this.#logger.warn(

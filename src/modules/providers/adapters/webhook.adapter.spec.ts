@@ -119,7 +119,7 @@ describe('WebhookAdapter', () => {
 
     expect(timeoutSpy).toHaveBeenCalledWith(DEFAULT_PROVIDER_TIMEOUT_MS);
     expect(DEFAULT_PROVIDER_TIMEOUT_MS).toBe(10_000);
-    expect(resolveAndValidate).toHaveBeenCalledWith('https://hooks.client.example/kestrel');
+    expect(resolveAndValidate).toHaveBeenCalledWith('https://hooks.client.example/kestrel', undefined);
     expect(post).toHaveBeenCalledTimes(1);
 
     const [init] = post.mock.calls[0]! as [

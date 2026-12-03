@@ -9,7 +9,8 @@ import { McpPrimitivesModule } from './mcp-primitives.module.js';
 export const MCP_SERVER_INSTRUCTIONS =
   'KestrelMQ is a multi-tenant notification orchestration and guaranteed webhook delivery platform. Every tool and ' +
   'resource is scoped to the workspace of the API key used to connect. Before send_event, read ' +
-  `${MCP_RESOURCE_URIS.schemas} for the payload contract and ${MCP_RESOURCE_URIS.templates} for template variables. ` +
+  `${MCP_RESOURCE_URIS.schemas} for the payload contract and ${MCP_RESOURCE_URIS.templates} for template variables; ` +
+  `${MCP_RESOURCE_URIS.routingRules} and ${MCP_RESOURCE_URIS.integrations} show where events will be routed. ` +
   'Deliveries are processed asynchronously: use list_deliveries and inspect_delivery to follow them, and ' +
   'replay_delivery for FAILED ones.';
 

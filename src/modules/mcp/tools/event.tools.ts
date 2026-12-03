@@ -64,6 +64,6 @@ export class EventTools {
       ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
       ...(input.deliverAt !== undefined ? { deliverAt: input.deliverAt } : {}),
     };
-    return this.#ingestionService.ingestEvent(workspaceId, dto);
+    return this.#ingestionService.ingestEvent(workspaceId, dto, undefined, 'mcp');
   }
 }

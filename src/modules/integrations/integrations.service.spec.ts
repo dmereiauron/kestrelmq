@@ -294,7 +294,7 @@ describe('IntegrationsService & IntegrationsController', () => {
     });
     expect(testConnectionSpy).toHaveBeenCalledWith(
       { url: 'https://hooks.example.com/ping' },
-      { target: undefined, workspaceSigningSecret: signingSecret },
+      { target: undefined, workspaceId, workspaceSigningSecret: signingSecret },
     );
 
     // ProviderConfigurationError -> 400 BadRequestException
@@ -405,7 +405,7 @@ describe('IntegrationsService & IntegrationsController', () => {
     expect(integrationFindFirstMock).toHaveBeenLastCalledWith(
       expect.objectContaining({ where: { id: integrationId, workspaceId } }),
     );
-    expect(ssrfResolveMock).toHaveBeenCalledWith('https://hooks.client.example/new');
+    expect(ssrfResolveMock).toHaveBeenCalledWith('https://hooks.client.example/new', workspaceId);
     const updateArgs = integrationUpdateMock.mock.calls[0]![0] as {
       data: Record<string, unknown>;
     };

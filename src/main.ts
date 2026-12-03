@@ -30,6 +30,7 @@ async function bootstrap(): Promise<void> {
       'X-Request-Id',
       'X-Workspace-Id',
       'X-API-Key',
+      'X-KestrelMQ-Client',
     ],
     exposedHeaders: [
       'X-RateLimit-Limit',

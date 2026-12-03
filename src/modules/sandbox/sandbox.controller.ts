@@ -1,4 +1,5 @@
 import {
+  All,
   Body,
   Controller,
   Get,
@@ -7,7 +8,6 @@ import {
   Param,
   ParseUUIDPipe,
   Patch,
-  Post,
   Req,
   Res,
   UseGuards,
@@ -53,44 +53,6 @@ export class SandboxController {
     this.#sandboxService = sandboxService;
   }
 
-  @Post(':workspaceId')
-  @Public()
-  @ApiOperation({
-    summary: 'Built-in echo receiver for testing webhook delivery, retries, timeouts and the DLQ',
-  })
-  @ApiQuery({
-    name: 'simulate',
-    required: false,
-    enum: SANDBOX_MODES,
-    description: 'Per-request override of the workspace sandbox mode',
-  })
-  @ApiOkResponse({ description: "Simulated response: ?simulate= if given, else the workspace mode ('200' default)" })
-  @ApiResponse({ status: 404, description: 'Workspace not found', type: ProblemDetailsDto })
-  async receive(
-    @Param('workspaceId', ParseUUIDPipe) workspaceId: string,
-    @Req() req: Request & { rawBody?: Buffer },
-    @Res() res: Response,
-  ): Promise<void> {
-    const abort = new AbortController();
-    res.once('close', () => abort.abort());
-
-    const plan = await this.#sandboxService.receive(workspaceId, {
-      method: req.method,
-      headers: req.headers,
-      body: extractRawBody(req),
-      simulate: typeof req.query['simulate'] === 'string' ? req.query['simulate'] : undefined,
-      signal: abort.signal,
-    });
-
-    if (res.writableEnded || res.destroyed) {
-      return;
-    }
-    for (const [name, value] of Object.entries(plan.headers)) {
-      res.setHeader(name, value);
-    }
-    res.status(plan.status).json(plan.body);
-  }
-
   @Get(':workspaceId/config')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(WorkspaceRole.OWNER, WorkspaceRole.ADMIN, WorkspaceRole.VIEWER)
@@ -129,5 +91,57 @@ export class SandboxController {
     @Param('workspaceId', ParseUUIDPipe) workspaceId: string,
   ): Promise<{ readonly data: readonly SandboxRecordedRequest[] }> {
     return { data: await this.#sandboxService.listRequests(workspaceId) };
+  }
+
+  @All(':workspaceId')
+  @Public()
+  @ApiOperation({
+    summary: 'Built-in echo receiver for testing webhook delivery, retries, timeouts and the DLQ',
+  })
+  @ApiQuery({
+    name: 'simulate',
+    required: false,
+    enum: SANDBOX_MODES,
+    description: 'Per-request override of the workspace sandbox mode',
+  })
+  @ApiOkResponse({ description: "Simulated response: ?simulate= if given, else the workspace mode ('200' default)" })
+  @ApiResponse({ status: 404, description: 'Workspace not found', type: ProblemDetailsDto })
+  async receive(
+    @Param('workspaceId', ParseUUIDPipe) workspaceId: string,
+    @Req() req: Request & { rawBody?: Buffer },
+    @Res() res: Response,
+    pathMode?: string,
+  ): Promise<void> {
+    const abort = new AbortController();
+    res.once('close', () => abort.abort());
+
+    const plan = await this.#sandboxService.receive(workspaceId, {
+      method: req.method,
+      headers: req.headers,
+      body: extractRawBody(req),
+      simulate: pathMode ?? (typeof req.query['simulate'] === 'string' ? req.query['simulate'] : undefined),
+      signal: abort.signal,
+    });
+
+    if (res.writableEnded || res.destroyed) {
+      return;
+    }
+    for (const [name, value] of Object.entries(plan.headers)) {
+      res.setHeader(name, value);
+    }
+    res.status(plan.status).json(plan.body);
+  }
+
+  // Declared after the `config` and `requests` routes so `:mode` never shadows them.
+  @All(':workspaceId/:mode')
+  @Public()
+  @ApiOperation({ summary: 'Echo sink with the response mode fixed by the path (200, 500, 429, timeout)' })
+  async receiveWithMode(
+    @Param('workspaceId', ParseUUIDPipe) workspaceId: string,
+    @Param('mode') mode: string,
+    @Req() req: Request & { rawBody?: Buffer },
+    @Res() res: Response,
+  ): Promise<void> {
+    await this.receive(workspaceId, req, res, mode);
   }
 }

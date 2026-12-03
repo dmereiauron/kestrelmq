@@ -13,6 +13,7 @@ import { detectAlertDestination } from './alert-formatter.js';
 export async function normalizeAlertWebhookUrl(
   ssrfGuard: SsrfGuard,
   candidate: string | null,
+  workspaceId?: string,
 ): Promise<string | null> {
   const value = candidate?.trim() ?? '';
   if (value.length === 0) {
@@ -20,7 +21,7 @@ export async function normalizeAlertWebhookUrl(
   }
 
   try {
-    const { url } = await ssrfGuard.resolveAndValidate(value);
+    const { url } = await ssrfGuard.resolveAndValidate(value, workspaceId);
     if (detectAlertDestination(url) === 'telegram' && !url.searchParams.get('chat_id')) {
       throw new BadRequestException(
         'Telegram alert URLs must be a sendMessage URL with a chat_id query parameter',

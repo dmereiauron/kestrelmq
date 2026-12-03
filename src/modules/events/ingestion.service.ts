@@ -14,7 +14,7 @@ import {
 import { RedisService } from '../../common/redis/redis.service.js';
 import { WorkspaceStateService } from '../../common/workspace/workspace-state.service.js';
 import type { Prisma } from '../../generated/prisma/client.js';
-import { DeliveryStatus, EventDirection } from '../../generated/prisma/enums.js';
+import { DeliveryStatus, EventDirection, type TriggerSource } from '../../generated/prisma/enums.js';
 import {
   type EvaluableRule,
   type MatchedRoutingRuleRecord,
@@ -147,6 +147,7 @@ export class IngestionService {
     workspaceId: string,
     dto: IngestEventDto,
     headerIdempotencyKey?: string,
+    triggeredBy: TriggerSource = 'api',
   ): Promise<IngestEventResponse> {
     await this.#workspaceState.assertNotSuspended(workspaceId);
     await this.#queueBackpressure?.assertCapacity();
@@ -224,6 +225,7 @@ export class IngestionService {
             scheduledFor,
             ...(schemaWarningsJson !== null ? { schemaWarnings: schemaWarningsJson } : {}),
             direction: EventDirection.OUTBOUND,
+            triggeredBy,
           },
         });
 
@@ -243,6 +245,7 @@ export class IngestionService {
               routingRuleId: match.rule.record.id,
               integrationId: match.rule.record.integrationId,
               status: initialStatus,
+              triggeredBy,
               maxAttempts: DEFAULT_DELIVERY_MAX_ATTEMPTS,
             },
             select: {

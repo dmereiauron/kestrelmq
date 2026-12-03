@@ -186,7 +186,7 @@ export class WorkspacesService {
       ...(dto.name !== undefined ? { name: dto.name.trim() } : {}),
       ...(dto.alertWebhookUrl !== undefined
         ? {
-            alertWebhookUrl: await normalizeAlertWebhookUrl(this.#ssrfGuard, dto.alertWebhookUrl),
+            alertWebhookUrl: await normalizeAlertWebhookUrl(this.#ssrfGuard, dto.alertWebhookUrl, workspaceId),
           }
         : {}),
       ...(dto.dlqAlertsEnabled !== undefined ? { dlqAlertsEnabled: dto.dlqAlertsEnabled } : {}),

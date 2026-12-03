@@ -1586,4 +1586,90 @@ describe('KestrelMQ End-to-End Integration Suite (Testcontainers)', () => {
     });
     expect(requests[0]?.headers['x-kestrelmq-signature']).toMatch(/^v1=/);
   });
+
+  it('Flow 12: Echo Sandbox sink modes, signature verification, tenant isolation and triggeredBy attribution', async () => {
+    const workspaceRes = await httpJson<CreatedWorkspaceResponse>(env.apiBaseUrl, '/v1/workspaces', {
+      method: 'POST',
+      token: accessToken,
+      json: { name: 'Sandbox E2E', slug: `sandbox-e2e-${randomBytes(3).toString('hex')}` },
+    });
+    const id = workspaceRes.body.id;
+    const key = (
+      await httpJson<CreatedApiKeyResponse>(env.apiBaseUrl, `/v1/workspaces/${id}/api-keys`, {
+        method: 'POST',
+        token: accessToken,
+        json: { name: 'Sandbox Key' },
+      })
+    ).body.apiKey;
+    const sinkUrl = `${env.apiBaseUrl}/v1/sandbox/sink/${id}`;
+
+    for (const [suffix, status] of [['', 200], ['/200', 200], ['/500', 500], ['/429', 429], ['/bogus', 400]] as const) {
+      const res = await fetch(`${sinkUrl}${suffix}`, { method: 'PUT', headers: { authorization: 'Bearer leak-me' } });
+      expect(res.status, suffix).toBe(status);
+      expect(await res.text()).not.toContain('leak-me');
+    }
+    // The `:mode` route must not shadow the authenticated management routes.
+    expect((await fetch(`${sinkUrl}/config`)).status).toBe(401);
+    expect((await fetch(`${sinkUrl}/requests`)).status).toBe(401);
+
+    const integration = await httpJson<IntegrationResponse>(env.apiBaseUrl, '/v1/integrations', {
+      method: 'POST',
+      token: accessToken,
+      workspaceId: id,
+      json: { name: 'Echo Sandbox', channel: 'WEBHOOK', provider: 'CUSTOM_WEBHOOK', credentials: { url: sinkUrl } },
+    });
+    await httpJson(env.apiBaseUrl, '/v1/rules', {
+      method: 'POST',
+      token: accessToken,
+      workspaceId: id,
+      json: { eventName: 'sandbox.ping', integrationId: integration.body.id },
+    });
+
+    const sent = await httpJson<{ readonly deliveryIds: readonly string[] }>(env.apiBaseUrl, '/v1/events', {
+      method: 'POST',
+      headers: { 'x-api-key': key },
+      json: { event: 'sandbox.ping', payload: { n: 1 } },
+    });
+    const deliveryId = sent.body.deliveryIds[0] as string;
+    const delivered = await pollUntil(
+      () => env.prisma.delivery.findUniqueOrThrow({ where: { id: deliveryId }, include: { attempts: true, event: true } }),
+      (row) => row.status === 'DELIVERED',
+      { description: 'sandbox delivery' },
+    );
+    expect(delivered.triggeredBy).toBe('api');
+    expect(delivered.event.triggeredBy).toBe('api');
+    expect(JSON.parse(delivered.attempts[0]?.responseBody ?? '{}')).toMatchObject({ signatureValid: true });
+    expect(delivered.attempts[0]?.requestPayload).toMatchObject({
+      signedRequest: { rawBodyRedacted: false, headers: { 'x-kestrelmq-signature': expect.stringMatching(/^v1=/) } },
+    });
+
+    const replayed = await httpJson(env.apiBaseUrl, `/v1/deliveries/${deliveryId}/replay`, {
+      method: 'POST',
+      token: accessToken,
+      workspaceId: id,
+    });
+    expect(replayed.status).toBe(200);
+    expect((await env.prisma.delivery.findUniqueOrThrow({ where: { id: deliveryId } })).triggeredBy).toBe('dashboard');
+
+    const client = new Client({ name: 'kestrelmq-e2e', version: '0.0.0' });
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL('/mcp', env.apiBaseUrl), {
+        requestInit: { headers: { Authorization: `Bearer ${key}` } },
+      }),
+    );
+    try {
+      const result = await client.callTool({ name: 'send_event', arguments: { event: 'sandbox.ping', payload: {} } });
+      const { eventId } = mcpJson<{ readonly eventId: string }>(result);
+      expect((await env.prisma.event.findUniqueOrThrow({ where: { id: eventId } })).triggeredBy).toBe('mcp');
+
+      for (const uri of ['kestrelmq://integrations', 'kestrelmq://routing-rules']) {
+        const { contents } = await client.readResource({ uri });
+        const text = contents[0] !== undefined && 'text' in contents[0] ? contents[0].text : '';
+        expect(JSON.parse(text)).toHaveLength(1);
+        expect(text).not.toMatch(/whsec_|encryptedCredentials|authTag|sandbox\/sink/);
+      }
+    } finally {
+      await client.close();
+    }
+  });
 });

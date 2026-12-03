@@ -114,9 +114,17 @@ export class WebhookAdapter extends NotificationProvider {
       headers['X-KestrelMQ-Event-Id'] = request.metadata.eventId;
     }
 
+    request.metadata?.onSigned?.({
+      headers: {
+        'x-kestrelmq-timestamp': String(timestamp),
+        'x-kestrelmq-signature': signature,
+      },
+      rawBody,
+    });
+
     const startedAt = performance.now();
 
-    const validatedTarget = await this.#validateTarget(targetUrl, startedAt);
+    const validatedTarget = await this.#validateTarget(targetUrl, startedAt, request.metadata?.workspaceId);
 
     let response: PinnedHttpResponse;
     try {
@@ -166,9 +174,13 @@ export class WebhookAdapter extends NotificationProvider {
     };
   }
 
-  async #validateTarget(targetUrl: string, startedAt: number): Promise<ValidatedTarget> {
+  async #validateTarget(
+    targetUrl: string,
+    startedAt: number,
+    workspaceId: string | undefined,
+  ): Promise<ValidatedTarget> {
     try {
-      return await this.#ssrfGuard.resolveAndValidate(targetUrl);
+      return await this.#ssrfGuard.resolveAndValidate(targetUrl, workspaceId);
     } catch (error: unknown) {
       if (error instanceof SsrfViolationError) {
         throw new ProviderSsrfBlockedError(this.provider, `Webhook target blocked: ${error.message}`, {
@@ -207,6 +219,7 @@ export class WebhookAdapter extends NotificationProvider {
       target: context.target,
       content: { body: testBody },
       metadata: {
+        workspaceId: context.workspaceId,
         workspaceSigningSecret: context.workspaceSigningSecret,
       },
     });

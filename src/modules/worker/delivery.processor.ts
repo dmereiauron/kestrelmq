@@ -40,6 +40,7 @@ import { resolveActivePreviousSecret } from '../workspaces/utils/previous-signin
 import { RulesService } from '../rules/rules.service.js';
 import { TemplateResolutionError, TemplatesService } from '../templates/templates.service.js';
 import { UsageReporterService } from '../usage-reporter/usage-reporter.service.js';
+import type { SignedRequest } from '../providers/interfaces/notification-provider.interface.js';
 import { computeBackoffDelayMs, kestrelBackoffStrategy } from './utils/backoff.util.js';
 
 const MAX_STORED_RESPONSE_BODY_CHARS = 16_384;
@@ -82,6 +83,28 @@ function asOptionalPlainObject(value: unknown): Record<string, unknown> | undefi
 function toSafePrismaJsonObject(value: Record<string, unknown>): Prisma.InputJsonObject {
   const masked = maskSensitiveData(value);
   return JSON.parse(JSON.stringify(masked)) as Prisma.InputJsonObject;
+}
+
+/**
+ * Keeps the signature headers and exact body for the dashboard's signature verifier. A body that carries
+ * sensitive keys is stored masked and flagged, since it can no longer reproduce the signature.
+ */
+export function recordSignedRequest(snapshot: Record<string, unknown>): (signed: SignedRequest) => void {
+  return ({ headers, rawBody }) => {
+    let rawBodyRedacted = false;
+    let storedBody = rawBody;
+    try {
+      const parsed: unknown = JSON.parse(rawBody);
+      const masked = JSON.stringify(maskSensitiveData(parsed));
+      if (masked !== JSON.stringify(parsed)) {
+        rawBodyRedacted = true;
+        storedBody = masked;
+      }
+    } catch {
+      // Non-JSON bodies have no keys to mask.
+    }
+    snapshot['signedRequest'] = { headers, rawBody: storedBody, rawBodyRedacted };
+  };
 }
 
 function truncateOptionalText(value: string | null | undefined): string | null {
@@ -474,6 +497,7 @@ export class DeliveryProcessor extends WorkerHost {
   async #executeOutboundDelivery(
     delivery: {
       readonly id: string;
+      readonly workspaceId: string;
       readonly workspace: WorkspaceSigningFields;
       readonly event: { readonly id: string; readonly eventName: string };
       readonly routingRule: {
@@ -543,6 +567,8 @@ export class DeliveryProcessor extends WorkerHost {
       target,
       content,
       metadata: {
+        workspaceId: delivery.workspaceId,
+        onSigned: recordSignedRequest(requestSnapshot),
         eventId: delivery.event.id,
         eventName: delivery.event.eventName,
         deliveryId: delivery.id,
@@ -555,6 +581,7 @@ export class DeliveryProcessor extends WorkerHost {
   async #executeInboundForwarding(
     delivery: {
       readonly id: string;
+      readonly workspaceId: string;
       readonly workspace: WorkspaceSigningFields;
       readonly event: {
         readonly id: string;
@@ -587,6 +614,8 @@ export class DeliveryProcessor extends WorkerHost {
         body: JSON.stringify(payloadObj),
       },
       metadata: {
+        workspaceId: delivery.workspaceId,
+        onSigned: recordSignedRequest(requestSnapshot),
         eventId: delivery.event.id,
         eventName: delivery.event.eventName,
         deliveryId: delivery.id,
