@@ -187,3 +187,5 @@ This section is updated by the AI Agent after every successful execution session
 1. Mark completed checklist items with `[x]` upon verifying green Vitest / typecheck runs.
 2. Update `Context Memory Buffer` with date, active stage, decisions, and any tech debt identified.
 3. Log significant architectural changes in the `Architecture Decision Log` table.
+
+- 2026-12-03 `feat/echo-sandbox-mcp-audit`: Echo Sandbox `ALL /v1/sandbox/sink/:workspaceId[/:mode]` with `signatureValid`, per-workspace SSRF exemption, MCP `routing-rules`/`integrations` resources, `triggeredBy` audit field (migration `20261203120000_add_triggered_by`), signed request kept per attempt.

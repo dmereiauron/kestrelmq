@@ -121,4 +121,44 @@ describe('WorkspaceResources', () => {
     );
     expect(listSchemas).not.toHaveBeenCalled();
   });
+
+  it('routing-rules and integrations are tenant-scoped and never expose secrets', async () => {
+    listRules.mockResolvedValue([
+      {
+        id: 'rule-1',
+        eventName: 'order.paid',
+        integrationId: 'int-1',
+        templateId: null,
+        isActive: true,
+        targetOverride: 'https://hooks.slack.com/services/T0/B0/sekret-token?key=abc',
+      },
+    ]);
+    listIntegrations.mockResolvedValue([
+      {
+        id: 'int-1',
+        name: 'Ops',
+        channel: 'WEBHOOK',
+        provider: 'CUSTOM_WEBHOOK',
+        isActive: true,
+        maxConcurrency: 5,
+        pausedReason: null,
+        encryptedCredentials: 'ciphertext-blob',
+        iv: 'iv-blob',
+        authTag: 'tag-blob',
+        signingSecret: 'sekret-signing',
+      },
+    ]);
+    const ctx = createWorkspaceMcpContext('ws-a');
+
+    const rules = await resources.routingRules({}, ctx);
+    const integrations = await resources.integrations({}, ctx);
+
+    expect(listRules).toHaveBeenCalledWith('ws-a');
+    expect(listIntegrations).toHaveBeenCalledWith('ws-a');
+    expect(rules[0]).toMatchObject({
+      integrationName: 'Ops',
+      targetOverride: 'https://hooks.slack.com/[REDACTED]',
+    });
+    expect(JSON.stringify([rules, integrations])).not.toMatch(/sekret|ciphertext|iv-blob|tag-blob/);
+  });
 });

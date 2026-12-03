@@ -1,5 +1,7 @@
 import { BadRequestException, HttpException, NotFoundException } from '@nestjs/common';
+import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CryptoService } from '../../common/crypto/crypto.service.js';
 import type { PrismaService } from '../../common/prisma/prisma.service.js';
 import type { RedisService } from '../../common/redis/redis.service.js';
 import {
@@ -17,6 +19,8 @@ describe('SandboxService', () => {
   let rateAllowed: boolean;
   let workspaceExists: boolean;
   let service: SandboxService;
+  let sign: (body: string, secret: string) => Record<string, string>;
+  const signingSecret = randomBytes(24).toString('hex');
 
   beforeEach(() => {
     kv = new Map();
@@ -40,9 +44,23 @@ describe('SandboxService', () => {
       }),
     } as unknown as RedisService;
     const prisma = {
-      workspace: { findUnique: vi.fn(async () => (workspaceExists ? { id: WORKSPACE_ID } : null)) },
+      workspace: { findUnique: vi.fn(async () =>
+        workspaceExists
+          ? {
+              id: WORKSPACE_ID,
+              webhookSigningSecret: signingSecret,
+              previousSigningSecretEncrypted: null,
+              previousSigningSecretExpiresAt: null,
+            }
+          : null,
+      ) },
     } as unknown as PrismaService;
-    service = new SandboxService(prisma, redis);
+    const crypto = new CryptoService({ get: () => randomBytes(32).toString('hex') } as never);
+    service = new SandboxService(prisma, redis, crypto);
+    sign = (body, secret) => {
+      const { timestamp, signature } = crypto.signWebhookPayload(body, secret);
+      return { 'x-kestrelmq-timestamp': String(timestamp), 'x-kestrelmq-signature': signature };
+    };
   });
 
   afterEach(() => {
@@ -64,7 +82,20 @@ describe('SandboxService', () => {
   it('defaults to mode 200 and answers { received: true, mode: "200" }', async () => {
     expect(await service.getConfig(WORKSPACE_ID)).toEqual({ mode: '200' });
     const plan = await service.receive(WORKSPACE_ID, incoming());
-    expect(plan).toEqual({ status: 200, headers: {}, body: { received: true, mode: '200' } });
+    expect(plan).toMatchObject({ status: 200, headers: {}, body: { received: true, mode: '200', signatureValid: null } });
+  });
+
+  it('reports signatureValid for genuine, forged and unsigned requests', async () => {
+    const body = '{"hello":"world"}';
+    const genuine = await service.receive(WORKSPACE_ID, incoming({ body, headers: sign(body, signingSecret) }));
+    expect(genuine.body).toMatchObject({ signatureValid: true, method: 'POST', body });
+    expect(JSON.stringify(genuine.body)).not.toContain(signingSecret);
+
+    const forged = await service.receive(
+      WORKSPACE_ID,
+      incoming({ body, headers: sign(body, 'another-workspace-secret') }),
+    );
+    expect(forged.body).toMatchObject({ signatureValid: false });
   });
 
   it('simulates 500 and 429 (with Retry-After: 5)', async () => {
@@ -88,7 +119,7 @@ describe('SandboxService', () => {
     await vi.advanceTimersByTimeAsync(SANDBOX_TIMEOUT_DELAY_MS - 1);
     expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
-    expect((await pending).body).toEqual({ received: true, mode: 'timeout' });
+    expect((await pending).body).toMatchObject({ received: true, mode: 'timeout' });
   });
 
   it('stops waiting when the caller disconnects mid-delay', async () => {
@@ -132,8 +163,8 @@ describe('SandboxService', () => {
     expect(stored[0]).toMatchObject({ statusCode: 500, mode: '500', method: 'POST' });
     expect(stored[0]?.headers['x-kestrelmq-signature']).toBe('sig');
     expect(stored[0]?.headers['x-kestrelmq-delivery-id']).toBe('del-1');
-    expect(stored[0]?.headers).not.toHaveProperty('authorization');
-    expect(stored[0]?.headers).not.toHaveProperty('cookie');
+    expect(stored[0]?.headers['authorization']).toBe('[REDACTED]');
+    expect(stored[0]?.headers['cookie']).toBe('[REDACTED]');
     expect(typeof stored[0]?.receivedAt).toBe('string');
   });
 

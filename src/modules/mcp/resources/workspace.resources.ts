@@ -4,6 +4,7 @@ import { ApiKeyGuard } from '../../../common/guards/api-key.guard.js';
 import type { Prisma } from '../../../generated/prisma/client.js';
 import type {
   IntegrationChannel,
+  IntegrationProvider,
   SchemaValidationMode,
 } from '../../../generated/prisma/enums.js';
 import { IntegrationsService } from '../../integrations/integrations.service.js';
@@ -35,6 +36,39 @@ export interface McpTemplateEntry {
   readonly subjectTemplate: string | null;
   readonly variables: readonly string[];
   readonly routes: readonly McpTemplateRoute[];
+}
+
+export interface McpIntegrationEntry {
+  readonly id: string;
+  readonly name: string;
+  readonly channel: IntegrationChannel;
+  readonly provider: IntegrationProvider;
+  readonly isActive: boolean;
+  readonly maxConcurrency: number | null;
+  readonly pausedReason: string | null;
+}
+
+export interface McpRoutingRuleEntry {
+  readonly id: string;
+  readonly eventName: string;
+  readonly isActive: boolean;
+  readonly integrationId: string;
+  readonly integrationName: string | null;
+  readonly channel: IntegrationChannel | null;
+  readonly templateId: string | null;
+  readonly targetOverride: string | null;
+}
+
+/** Webhook URLs carry tokens in their path or query, so only the origin of a URL target is exposed. */
+function redactTarget(target: string | null): string | null {
+  if (target === null || !/^\s*https?:/i.test(target)) {
+    return target;
+  }
+  try {
+    return `${new URL(target.trim()).origin}/[REDACTED]`;
+  } catch {
+    return '[REDACTED]';
+  }
 }
 
 function safeTemplateVariables(...sources: readonly (string | null)[]): string[] {
@@ -137,6 +171,62 @@ export class WorkspaceResources {
       subjectTemplate: template.subjectTemplate,
       variables: safeTemplateVariables(template.subjectTemplate, template.bodyTemplate),
       routes: routesByTemplateId.get(template.id) ?? [],
+    }));
+  }
+
+  @Resource({
+    uri: MCP_RESOURCE_URIS.routingRules,
+    name: 'routing_rules',
+    title: 'Routing rules',
+    description:
+      'Event-to-integration routing rules of the authenticated workspace. URL targets are reduced to their origin.',
+    mimeType: 'application/json',
+  })
+  async routingRules(
+    _input: Record<string, never>,
+    ctx: KestrelMcpContext,
+  ): Promise<McpRoutingRuleEntry[]> {
+    const workspaceId = resolveMcpWorkspaceId(ctx);
+    const [rules, integrations] = await Promise.all([
+      this.#rulesService.listRules(workspaceId),
+      this.#integrationsService.listIntegrations(workspaceId),
+    ]);
+    const byId = new Map(integrations.map((integration) => [integration.id, integration]));
+    return rules.map((rule) => ({
+      id: rule.id,
+      eventName: rule.eventName,
+      isActive: rule.isActive,
+      integrationId: rule.integrationId,
+      integrationName: byId.get(rule.integrationId)?.name ?? null,
+      channel: byId.get(rule.integrationId)?.channel ?? null,
+      templateId: rule.templateId,
+      targetOverride: redactTarget(rule.targetOverride),
+    }));
+  }
+
+  @Resource({
+    uri: MCP_RESOURCE_URIS.integrations,
+    name: 'integrations',
+    title: 'Integrations',
+    description:
+      'Delivery integrations of the authenticated workspace. Credentials, URLs and signing keys are never included.',
+    mimeType: 'application/json',
+  })
+  async integrations(
+    _input: Record<string, never>,
+    ctx: KestrelMcpContext,
+  ): Promise<McpIntegrationEntry[]> {
+    const workspaceId = resolveMcpWorkspaceId(ctx);
+    const integrations = await this.#integrationsService.listIntegrations(workspaceId);
+    // Explicit allow-list: a new column must never reach agents by default.
+    return integrations.map((integration) => ({
+      id: integration.id,
+      name: integration.name,
+      channel: integration.channel,
+      provider: integration.provider,
+      isActive: integration.isActive,
+      maxConcurrency: integration.maxConcurrency ?? null,
+      pausedReason: integration.pausedReason,
     }));
   }
 }

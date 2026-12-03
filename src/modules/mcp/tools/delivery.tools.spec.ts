@@ -99,7 +99,7 @@ describe('DeliveryTools', () => {
       await expect(
         tools.replayDelivery({ deliveryId: DELIVERY_ID }, createWorkspaceMcpContext('ws-a')),
       ).resolves.toEqual({ id: DELIVERY_ID, replayed: true });
-      expect(replayDelivery).toHaveBeenCalledWith('ws-a', DELIVERY_ID);
+      expect(replayDelivery).toHaveBeenCalledWith('ws-a', DELIVERY_ID, 'mcp');
     });
   });
 });

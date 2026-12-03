@@ -32,12 +32,12 @@ describe('EventTools.send_event', () => {
       recipient: { email: 'ada@example.com' },
       idempotencyKey: 'idem-1',
       deliverAt: '2026-12-01T12:00:00.000Z',
-    });
+    }, undefined, 'mcp');
   });
 
   it('omits optional fields that were not provided', async () => {
     await tools.sendEvent({ event: 'user.signup', payload: {} }, createWorkspaceMcpContext('ws-b'));
-    expect(ingestEvent).toHaveBeenCalledWith('ws-b', { event: 'user.signup', payload: {} });
+    expect(ingestEvent).toHaveBeenCalledWith('ws-b', { event: 'user.signup', payload: {} }, undefined, 'mcp');
   });
 
   it('refuses to run without a verified workspace', async () => {

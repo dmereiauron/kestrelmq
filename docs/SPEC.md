@@ -172,6 +172,7 @@ Consecutive terminal, `5xx` and timeout/network delivery failures per outbound i
    - `recipient` (JSONB)
    - `payload` (JSONB)
    - `scheduled_for` (TIMESTAMP, NULLABLE)
+   - `triggered_by` (ENUM `api` | `dashboard` | `mcp`, DEFAULT `api`; also on `deliveries`, updated on replay)
    - `schema_warnings` (JSONB, NULLABLE)
    - `direction` (ENUM: `OUTBOUND`, `INBOUND`, DEFAULT `OUTBOUND`)
    - `inbound_source_id` (FK -> `inbound_sources.id`, NULLABLE, ON DELETE SET NULL)

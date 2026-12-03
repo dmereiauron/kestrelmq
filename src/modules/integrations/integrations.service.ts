@@ -116,6 +116,7 @@ export class IntegrationsService {
 
   /** Rejects webhook URLs and provider `baseUrl` overrides that that resolve to private/loopback/metadata ranges with `422`. */
   async #assertSafeTarget(
+    workspaceId: string,
     provider: IntegrationProvider,
     credentials: ProviderCredentials,
   ): Promise<void> {
@@ -131,7 +132,7 @@ export class IntegrationsService {
       return;
     }
     try {
-      await this.#ssrfGuard.resolveAndValidate(String(target));
+      await this.#ssrfGuard.resolveAndValidate(String(target), workspaceId);
     } catch (error: unknown) {
       if (error instanceof SsrfViolationError || error instanceof SsrfResolutionError) {
         throw new UnprocessableEntityException(`${isWebhook ? 'Webhook URL' : 'Provider baseUrl'} rejected: ${error.message}`);
@@ -168,7 +169,7 @@ export class IntegrationsService {
       throw error;
     }
 
-    await this.#assertSafeTarget(dto.provider, validatedCredentials);
+    await this.#assertSafeTarget(workspaceId, dto.provider, validatedCredentials);
 
     const { ciphertext, iv, authTag } = this.#cryptoService.encryptDetached(
       JSON.stringify(validatedCredentials),
@@ -249,7 +250,7 @@ export class IntegrationsService {
         throw error;
       }
 
-      await this.#assertSafeTarget(existing.provider, validatedCredentials);
+      await this.#assertSafeTarget(workspaceId, existing.provider, validatedCredentials);
 
       const { ciphertext, iv, authTag } = this.#cryptoService.encryptDetached(
         JSON.stringify(validatedCredentials),
@@ -337,6 +338,7 @@ export class IntegrationsService {
       const adapter = this.#providerFactory.getProvider(integration.provider);
       const result = await adapter.testConnection(credentials, {
         target: dto?.target,
+        workspaceId,
         workspaceSigningSecret: integration.workspace.webhookSigningSecret,
       });
 

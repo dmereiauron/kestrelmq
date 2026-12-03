@@ -322,25 +322,26 @@ describe('sandbox sink SSRF exemption', () => {
     } as unknown as ConfigService<EnvConfig, true>);
 
   it('isSandboxSinkUrl only matches the exact sink path on the configured origin', () => {
-    expect(isSandboxSinkUrl(new URL(`${ORIGIN}/v1/sandbox/sink/${WS}`), ORIGIN)).toBe(true);
-    expect(isSandboxSinkUrl(new URL(`${ORIGIN}/v1/sandbox/sink/${WS}`), undefined)).toBe(false);
-    expect(isSandboxSinkUrl(new URL(`http://api.example.com/v1/sandbox/sink/${WS}`), ORIGIN)).toBe(false);
-    expect(isSandboxSinkUrl(new URL(`https://evil.example.com/v1/sandbox/sink/${WS}`), ORIGIN)).toBe(false);
-    expect(isSandboxSinkUrl(new URL(`${ORIGIN}/v1/sandbox/sink/${WS}/config`), ORIGIN)).toBe(false);
-    expect(isSandboxSinkUrl(new URL(`${ORIGIN}/v1/sandbox/sink/${WS}?simulate=500`), ORIGIN)).toBe(true);
-    expect(isSandboxSinkUrl(new URL(`${ORIGIN}/v1/sandbox/sink/${WS}?simulate=timeout`), ORIGIN)).toBe(true);
-    expect(isSandboxSinkUrl(new URL(`${ORIGIN}/v1/sandbox/sink/${WS}?x=1`), ORIGIN)).toBe(false);
-    expect(isSandboxSinkUrl(new URL(`${ORIGIN}/v1/sandbox/sink/${WS}?simulate=500&x=1`), ORIGIN)).toBe(false);
-    expect(isSandboxSinkUrl(new URL(`${ORIGIN}/v1/sandbox/sink/${WS}?simulate=bogus`), ORIGIN)).toBe(false);
-    expect(isSandboxSinkUrl(new URL(`${ORIGIN}/v1/sandbox/sink/not-a-uuid`), ORIGIN)).toBe(false);
-    expect(isSandboxSinkUrl(new URL(`${ORIGIN}/v1/sandbox/sink/${WS}/../../admin`), ORIGIN)).toBe(false);
-    expect(isSandboxSinkUrl(new URL(`${ORIGIN}/v1/workspaces`), ORIGIN)).toBe(false);
+    expect(isSandboxSinkUrl(new URL(`${ORIGIN}/v1/sandbox/sink/${WS}`), ORIGIN, WS)).toBe(true);
+    expect(isSandboxSinkUrl(new URL(`${ORIGIN}/v1/sandbox/sink/${WS}`), undefined, WS)).toBe(false);
+    expect(isSandboxSinkUrl(new URL(`http://api.example.com/v1/sandbox/sink/${WS}`), ORIGIN, WS)).toBe(false);
+    expect(isSandboxSinkUrl(new URL(`https://evil.example.com/v1/sandbox/sink/${WS}`), ORIGIN, WS)).toBe(false);
+    expect(isSandboxSinkUrl(new URL(`${ORIGIN}/v1/sandbox/sink/${WS}/config`), ORIGIN, WS)).toBe(false);
+    expect(isSandboxSinkUrl(new URL(`${ORIGIN}/v1/sandbox/sink/${WS}?simulate=500`), ORIGIN, WS)).toBe(true);
+    expect(isSandboxSinkUrl(new URL(`${ORIGIN}/v1/sandbox/sink/${WS}?simulate=timeout`), ORIGIN, WS)).toBe(true);
+    expect(isSandboxSinkUrl(new URL(`${ORIGIN}/v1/sandbox/sink/${WS}?x=1`), ORIGIN, WS)).toBe(false);
+    expect(isSandboxSinkUrl(new URL(`${ORIGIN}/v1/sandbox/sink/${WS}?simulate=500&x=1`), ORIGIN, WS)).toBe(false);
+    expect(isSandboxSinkUrl(new URL(`${ORIGIN}/v1/sandbox/sink/${WS}?simulate=bogus`), ORIGIN, WS)).toBe(false);
+    expect(isSandboxSinkUrl(new URL(`${ORIGIN}/v1/sandbox/sink/not-a-uuid`), ORIGIN, WS)).toBe(false);
+    expect(isSandboxSinkUrl(new URL(`${ORIGIN}/v1/sandbox/sink/${WS}/../../admin`), ORIGIN, WS)).toBe(false);
+    expect(isSandboxSinkUrl(new URL(`${ORIGIN}/v1/workspaces`), ORIGIN, WS)).toBe(false);
   });
 
   it('allows the sink even when it resolves to a private address (production, ALLOW_PRIVATE=false) and still pins DNS', async () => {
     const target = await resolveAndValidateTarget(`${ORIGIN}/v1/sandbox/sink/${WS}`, {
       lookup: loopbackLookup,
       sandboxSinkOrigin: ORIGIN,
+      workspaceId: WS,
     });
     expect(target.addresses).toEqual([{ address: '10.0.0.5', family: 4 }]);
   });
@@ -361,12 +362,48 @@ describe('sandbox sink SSRF exemption', () => {
   it('allows a localhost self-host sink URL when PUBLIC_API_URL points at it', async () => {
     const selfHost = guard('http://localhost:3000');
     await expect(
-      selfHost.resolveAndValidate(`http://127.0.0.1:3000/v1/sandbox/sink/${WS}`),
+      selfHost.resolveAndValidate(`http://127.0.0.1:3000/v1/sandbox/sink/${WS}`, WS),
     ).rejects.toBeInstanceOf(SsrfViolationError);
     await expect(
       resolveAndValidateTarget(`http://127.0.0.1:3000/v1/sandbox/sink/${WS}`, {
         sandboxSinkOrigin: 'http://127.0.0.1:3000',
+        workspaceId: WS,
       }),
     ).resolves.toMatchObject({ hostname: '127.0.0.1' });
+  });
+
+  it.each(['', '/500', '/timeout'])('allows the owning workspace sink with mode path "%s"', async (suffix) => {
+    await expect(
+      resolveAndValidateTarget(`${ORIGIN}/v1/sandbox/sink/${WS}${suffix}`, {
+        lookup: loopbackLookup,
+        sandboxSinkOrigin: ORIGIN,
+        workspaceId: WS,
+      }),
+    ).resolves.toBeDefined();
+  });
+
+  it.each([
+    '/v1/sandbox/sink/',
+    '/V1/Sandbox/Sink/',
+    '//v1/sandbox//sink/',
+  ])('rejects another workspace sink (%s), even on a public address or with the dev bypass', async (prefix) => {
+    const other = '11111111-2222-4333-8444-555555555555';
+    await expect(
+      resolveAndValidateTarget(`${ORIGIN}${prefix}${other}`, {
+        lookup: vi.fn(async () => [{ address: '93.184.216.34', family: 4 }]),
+        allowPrivateTargets: true,
+        sandboxSinkOrigin: ORIGIN,
+        workspaceId: WS,
+      }),
+    ).rejects.toMatchObject({ reason: 'CROSS_WORKSPACE_SANDBOX' });
+  });
+
+  it('grants no exemption without a workspace scope', async () => {
+    await expect(
+      resolveAndValidateTarget(`${ORIGIN}/v1/sandbox/sink/${WS}`, {
+        lookup: loopbackLookup,
+        sandboxSinkOrigin: ORIGIN,
+      }),
+    ).rejects.toMatchObject({ reason: 'BLOCKED_ADDRESS' });
   });
 });

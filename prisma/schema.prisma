@@ -61,6 +61,14 @@ enum DeliveryStatus {
   @@map("delivery_status")
 }
 
+enum TriggerSource {
+  api
+  dashboard
+  mcp
+
+  @@map("trigger_source")
+}
+
 enum SchemaValidationMode {
   DISABLED
   WARN
@@ -235,6 +243,8 @@ model Event {
   scheduledFor    DateTime?      @map("scheduled_for")
   schemaWarnings  Json?          @map("schema_warnings")
   direction       EventDirection @default(OUTBOUND)
+  /// Audit: which surface submitted the event.
+  triggeredBy     TriggerSource  @default(api) @map("triggered_by")
   inboundSourceId String?        @map("inbound_source_id") @db.Uuid
   createdAt       DateTime       @default(now()) @map("created_at")
 
@@ -254,6 +264,8 @@ model Delivery {
   routingRuleId String?        @map("routing_rule_id") @db.Uuid
   integrationId String?        @map("integration_id") @db.Uuid
   status        DeliveryStatus @default(PENDING)
+  /// Audit: which surface last triggered this delivery (ingestion, then each replay).
+  triggeredBy   TriggerSource  @default(api) @map("triggered_by")
   attemptCount  Int            @default(0) @map("attempt_count")
   maxAttempts   Int            @default(5) @map("max_attempts")
   nextRetryAt   DateTime?      @map("next_retry_at")

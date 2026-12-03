@@ -9,7 +9,8 @@ export type SsrfViolationReason =
   | 'UNSUPPORTED_PROTOCOL'
   | 'EMBEDDED_CREDENTIALS'
   | 'MISSING_HOSTNAME'
-  | 'BLOCKED_ADDRESS';
+  | 'BLOCKED_ADDRESS'
+  | 'CROSS_WORKSPACE_SANDBOX';
 
 /** Raised when a target URL (or any address it resolves to) must never be contacted. */
 export class SsrfViolationError extends Error {
@@ -65,35 +66,64 @@ export interface SsrfValidationOptions {
   /** Injectable resolver (defaults to `dns.promises.lookup`). */
   readonly lookup?: SsrfLookupFn;
   /**
-   * Origin of this API (`PUBLIC_API_URL`). When set, ONLY `<origin>/v1/sandbox/sink/<workspaceId>` skips the
-   * address block-list (the built-in echo sink); every other path on that origin stays fully guarded.
+   * Origin of this API (`PUBLIC_API_URL`). When set, ONLY `<origin>/v1/sandbox/sink/<workspaceId>[/<mode>]` of the
+   * owning workspace skips the address block-list; every other path on that origin stays fully guarded.
    */
   readonly sandboxSinkOrigin?: string;
+  /** Workspace on whose behalf the target is contacted. Without it no sandbox exemption applies. */
+  readonly workspaceId?: string;
 }
 
 /** Only an empty query or the sink's own `?simulate=<mode>` override is allowed on the exempt URL. */
 const SANDBOX_SINK_QUERY = /^(\?simulate=(200|500|429|timeout))?$/;
 
 const SANDBOX_SINK_PATH =
-  /^\/v1\/sandbox\/sink\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  /^\/v1\/sandbox\/sink\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(\/(200|500|429|timeout))?$/i;
 
-/** `true` only for the exact internal sandbox sink URL on the configured public API origin. */
-export function isSandboxSinkUrl(url: URL, sandboxSinkOrigin: string | undefined): boolean {
-  if (sandboxSinkOrigin === undefined) {
+/** Matches the way the router does (case-insensitive, extra slashes), to catch other tenants' sinks. */
+const SANDBOX_SINK_PREFIX = /^\/+v1\/+sandbox\/+sink\/+([^/]+)/i;
+
+function isOnOrigin(url: URL, origin: string | undefined): boolean {
+  if (origin === undefined) {
     return false;
   }
-  let allowed: URL;
   try {
-    allowed = new URL(sandboxSinkOrigin);
+    return url.origin === new URL(origin).origin;
   } catch {
     return false;
   }
+}
+
+/** `true` only for the exact sink URL of `workspaceId` on the configured public API origin. */
+export function isSandboxSinkUrl(
+  url: URL,
+  sandboxSinkOrigin: string | undefined,
+  workspaceId: string | undefined,
+): boolean {
+  const match = SANDBOX_SINK_PATH.exec(url.pathname);
   return (
-    url.origin === allowed.origin &&
+    workspaceId !== undefined &&
+    isOnOrigin(url, sandboxSinkOrigin) &&
     SANDBOX_SINK_QUERY.test(url.search) &&
     url.hash === '' &&
-    SANDBOX_SINK_PATH.test(url.pathname)
+    match?.[1]?.toLowerCase() === workspaceId.toLowerCase()
   );
+}
+
+function assertNotForeignSandboxSink(url: URL, options: SsrfValidationOptions): void {
+  const owner = SANDBOX_SINK_PREFIX.exec(url.pathname)?.[1];
+  if (
+    owner !== undefined &&
+    options.workspaceId !== undefined &&
+    isOnOrigin(url, options.sandboxSinkOrigin) &&
+    owner.toLowerCase() !== options.workspaceId.toLowerCase()
+  ) {
+    throw new SsrfViolationError(
+      'CROSS_WORKSPACE_SANDBOX',
+      'Target is the sandbox sink of another workspace',
+      { hostname: url.hostname },
+    );
+  }
 }
 
 interface Ipv4Range {
@@ -313,8 +343,10 @@ export async function resolveAndValidateTarget(
 ): Promise<ValidatedTarget> {
   const url = parseSafeUrlShape(candidate);
   const hostname = stripIpv6Brackets(url.hostname);
+  assertNotForeignSandboxSink(url, options);
   const allowPrivate =
-    options.allowPrivateTargets === true || isSandboxSinkUrl(url, options.sandboxSinkOrigin);
+    options.allowPrivateTargets === true ||
+    isSandboxSinkUrl(url, options.sandboxSinkOrigin, options.workspaceId);
 
   let resolved: ResolvedAddress[];
   if (isIP(hostname) !== 0) {
@@ -410,8 +442,9 @@ export class SsrfGuard {
     return this.#allowPrivateTargets;
   }
 
-  resolveAndValidate(candidate: string): Promise<ValidatedTarget> {
+  resolveAndValidate(candidate: string, workspaceId?: string): Promise<ValidatedTarget> {
     return resolveAndValidateTarget(candidate, {
+      ...(workspaceId !== undefined ? { workspaceId } : {}),
       allowPrivateTargets: this.#allowPrivateTargets,
       ...(this.#sandboxSinkOrigin !== undefined ? { sandboxSinkOrigin: this.#sandboxSinkOrigin } : {}),
     });

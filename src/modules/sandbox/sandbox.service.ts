@@ -7,8 +7,11 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import { CryptoService } from '../../common/crypto/crypto.service.js';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import { RedisService } from '../../common/redis/redis.service.js';
+import { isSensitiveKey, REDACTED_VALUE } from '../../common/utils/mask-sensitive.util.js';
+import { resolveActivePreviousSecret } from '../workspaces/utils/previous-signing-secret.util.js';
 
 export const SANDBOX_MODES = ['200', '500', '429', 'timeout'] as const;
 export type SandboxMode = (typeof SANDBOX_MODES)[number];
@@ -26,6 +29,8 @@ export interface SandboxRecordedRequest {
   readonly bodyTruncated: boolean;
   readonly mode: SandboxMode;
   readonly statusCode: number;
+  /** `null` when the request carried no KestrelMQ signature headers. */
+  readonly signatureValid: boolean | null;
 }
 
 export interface SandboxIncomingRequest {
@@ -52,7 +57,7 @@ const SANDBOX_RATE_LIMIT_MAX = 300;
 const SANDBOX_RATE_LIMIT_WINDOW_MS = 60_000;
 const SANDBOX_MAX_CONCURRENT_DELAYED = 200;
 
-/** Credentials-bearing headers are never persisted (the sink is publicly writable). */
+/** Credential-bearing header values are never persisted or echoed (the sink is publicly writable). */
 const REDACTED_HEADERS: ReadonlySet<string> = new Set([
   'authorization',
   'proxy-authorization',
@@ -99,9 +104,11 @@ export class SandboxService {
 
   readonly #prismaService: PrismaService;
   readonly #redisService: RedisService;
+  readonly #cryptoService: CryptoService;
   #delayedInFlight = 0;
 
-  constructor(prismaService: PrismaService, redisService: RedisService) {
+  constructor(prismaService: PrismaService, redisService: RedisService, cryptoService: CryptoService) {
+    this.#cryptoService = cryptoService;
     this.#prismaService = prismaService;
     this.#redisService = redisService;
   }
@@ -162,7 +169,12 @@ export class SandboxService {
 
     const workspace = await this.#prismaService.workspace.findUnique({
       where: { id: workspaceId },
-      select: { id: true },
+      select: {
+        id: true,
+        webhookSigningSecret: true,
+        previousSigningSecretEncrypted: true,
+        previousSigningSecretExpiresAt: true,
+      },
     });
     if (!workspace) {
       throw new NotFoundException('Workspace not found');
@@ -177,9 +189,21 @@ export class SandboxService {
     } else {
       mode = (await this.getConfig(workspaceId)).mode;
     }
-    const plan = this.#planFor(mode);
-
-    await this.#record(workspaceId, incoming, mode, plan.status);
+    const planned = this.#planFor(mode);
+    const entry = this.#describe(incoming, mode, planned.status, this.#verifySignature(workspace, incoming));
+    await this.#record(workspaceId, entry);
+    const plan: SandboxResponsePlan = {
+      ...planned,
+      body: {
+        ...planned.body,
+        receivedAt: entry.receivedAt,
+        method: entry.method,
+        headers: entry.headers,
+        body: entry.body,
+        bodyTruncated: entry.bodyTruncated,
+        signatureValid: entry.signatureValid,
+      },
+    };
 
     if (mode === 'timeout') {
       if (this.#delayedInFlight >= SANDBOX_MAX_CONCURRENT_DELAYED) {
@@ -216,23 +240,52 @@ export class SandboxService {
     }
   }
 
-  async #record(
-    workspaceId: string,
+  #verifySignature(
+    workspace: {
+      readonly webhookSigningSecret: string;
+      readonly previousSigningSecretEncrypted: string | null;
+      readonly previousSigningSecretExpiresAt: Date | null;
+    },
+    incoming: SandboxIncomingRequest,
+  ): boolean | null {
+    const signature = incoming.headers['x-kestrelmq-signature'];
+    const timestamp = incoming.headers['x-kestrelmq-timestamp'];
+    if (typeof signature !== 'string' || typeof timestamp !== 'string') {
+      return null;
+    }
+    let previous: string | undefined;
+    try {
+      previous = resolveActivePreviousSecret(workspace, (packed) => this.#cryptoService.decrypt(packed));
+    } catch {
+      previous = undefined;
+    }
+    return [workspace.webhookSigningSecret, previous].some(
+      (secret) =>
+        secret !== undefined &&
+        this.#cryptoService.verifyWebhookSignature(incoming.body, signature, timestamp, secret),
+    );
+  }
+
+  #describe(
     incoming: SandboxIncomingRequest,
     mode: SandboxMode,
-    simulatedStatus: number,
-  ): Promise<void> {
+    statusCode: number,
+    signatureValid: boolean | null,
+  ): SandboxRecordedRequest {
     const headers: Record<string, string> = {};
     for (const [name, value] of Object.entries(incoming.headers)) {
       const lower = name.toLowerCase();
-      if (value === undefined || REDACTED_HEADERS.has(lower)) {
+      if (value === undefined) {
         continue;
       }
       const joined = Array.isArray(value) ? value.join(', ') : value;
-      headers[lower] = joined.slice(0, SANDBOX_MAX_HEADER_CHARS);
+      headers[lower] =
+        REDACTED_HEADERS.has(lower) || isSensitiveKey(lower)
+          ? REDACTED_VALUE
+          : joined.slice(0, SANDBOX_MAX_HEADER_CHARS);
     }
 
-    const entry: SandboxRecordedRequest = {
+    return {
       id: randomUUID(),
       receivedAt: new Date().toISOString(),
       method: incoming.method,
@@ -240,9 +293,12 @@ export class SandboxService {
       body: incoming.body.slice(0, SANDBOX_MAX_BODY_CHARS),
       bodyTruncated: incoming.body.length > SANDBOX_MAX_BODY_CHARS,
       mode,
-      statusCode: simulatedStatus,
+      statusCode,
+      signatureValid,
     };
+  }
 
+  async #record(workspaceId: string, entry: SandboxRecordedRequest): Promise<void> {
     await this.#redisService.eval(
       PUSH_AND_TRIM_LUA,
       [`${SandboxService.REQUESTS_KEY_PREFIX}${workspaceId}`],

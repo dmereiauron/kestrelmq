@@ -23,7 +23,7 @@ import {
   KESTREL_BACKOFF_TYPE,
 } from '../../common/queue/queue.constants.js';
 import type { Prisma } from '../../generated/prisma/client.js';
-import { DeliveryStatus, EventDirection } from '../../generated/prisma/enums.js';
+import { DeliveryStatus, EventDirection , type TriggerSource } from '../../generated/prisma/enums.js';
 import {
   type EvaluableRule,
   type MatchedRoutingRuleRecord,
@@ -63,6 +63,7 @@ export interface BulkIngestResponse {
 }
 
 export interface BulkIngestOptions {
+  readonly triggeredBy?: TriggerSource;
   readonly maxFileBytes?: number;
   readonly maxRows?: number;
   readonly chunkSize?: number;
@@ -327,6 +328,7 @@ export class BulkEventsService {
         batch,
         seenIdempotencyKeys,
         rulesCache,
+          options.triggeredBy ?? 'api'
       );
       importedEvents += result.importedEvents;
       createdDeliveries += result.createdDeliveries;
@@ -533,6 +535,7 @@ export class BulkEventsService {
     batch: readonly ValidatedCsvEventRow[],
     seenIdempotencyKeys: Set<string>,
     rulesCache: Map<string, EvaluableMatchedRule[]>,
+    triggeredBy: TriggerSource,
   ): Promise<{
     readonly importedEvents: number;
     readonly createdDeliveries: number;
@@ -615,6 +618,7 @@ export class BulkEventsService {
           scheduledFor: row.scheduledFor,
           ...(row.schemaWarnings !== null ? { schemaWarnings: row.schemaWarnings } : {}),
           direction: EventDirection.OUTBOUND,
+          triggeredBy,
         });
 
         const candidateRules = rulesCache.get(row.eventName) ?? [];
@@ -633,6 +637,7 @@ export class BulkEventsService {
             routingRuleId: match.rule.record.id,
             integrationId: match.rule.record.integrationId,
             status: initialStatus,
+            triggeredBy,
             maxAttempts: DEFAULT_DELIVERY_MAX_ATTEMPTS,
           });
 

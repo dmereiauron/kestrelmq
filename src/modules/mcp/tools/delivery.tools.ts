@@ -103,6 +103,6 @@ export class DeliveryTools {
     ctx: KestrelMcpContext,
   ): Promise<ReplayDeliveryResponse> {
     const workspaceId = resolveMcpWorkspaceId(ctx);
-    return this.#deliveriesService.replayDelivery(workspaceId, input.deliveryId);
+    return this.#deliveriesService.replayDelivery(workspaceId, input.deliveryId, 'mcp');
   }
 }

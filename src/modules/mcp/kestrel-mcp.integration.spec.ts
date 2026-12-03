@@ -158,7 +158,7 @@ describe('KestrelMcpModule (in-memory MCP client)', () => {
     await app.close();
   });
 
-  it('advertises exactly the six tools and two resources', async () => {
+  it('advertises exactly the six tools and four resources', async () => {
     const client = await connect({ authorization: `Bearer ${keyA}` });
 
     const { tools } = await client.listTools();
@@ -169,6 +169,8 @@ describe('KestrelMcpModule (in-memory MCP client)', () => {
 
     const { resources } = await client.listResources();
     expect(resources.map((resource) => resource.uri).sort()).toEqual([
+      MCP_RESOURCE_URIS.integrations,
+      MCP_RESOURCE_URIS.routingRules,
       MCP_RESOURCE_URIS.schemas,
       MCP_RESOURCE_URIS.templates,
     ]);

@@ -38,4 +38,19 @@ describe('SandboxController', () => {
     expect(res.status).toHaveBeenCalledWith(429);
     expect(json).toHaveBeenCalledWith({ received: false });
   });
+
+  it('the :mode path overrides ?simulate=', async () => {
+    const receive = vi.fn().mockResolvedValue({ status: 500, headers: {}, body: {} });
+    const controller = new SandboxController({ receive } as unknown as SandboxService);
+    const res = {
+      once: vi.fn(),
+      setHeader: vi.fn(),
+      status: vi.fn().mockReturnValue({ json: vi.fn() }),
+      writableEnded: false,
+      destroyed: false,
+    };
+    const req = { method: 'PUT', headers: {}, body: {}, query: { simulate: '200' } };
+    await controller.receiveWithMode(WS, '500', req as never, res as never);
+    expect(receive).toHaveBeenCalledWith(WS, expect.objectContaining({ method: 'PUT', simulate: '500' }));
+  });
 });

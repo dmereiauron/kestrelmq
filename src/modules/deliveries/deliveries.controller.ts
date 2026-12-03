@@ -7,10 +7,13 @@ import {
   ParseUUIDPipe,
   Post,
   Query,
+  Req,
   UseGuards,
 } from '@nestjs/common';
 import { ApiOkResponse, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { CurrentWorkspaceId } from '../../common/decorators/current-workspace.decorator.js';
+import type { AuthenticatedRequest } from '../../common/interfaces/authenticated-request.interface.js';
+import { resolveRestTriggerSource } from '../../common/utils/trigger-source.util.js';
 import { Roles } from '../../common/decorators/roles.decorator.js';
 import { JwtOrApiKeyGuard } from '../../common/guards/jwt-or-api-key.guard.js';
 import { ApiWorkspaceJwtOrApiKeyAuth } from '../../common/swagger/api-workspace-header.decorator.js';
@@ -68,8 +71,9 @@ export class DeliveriesController {
   async replayDelivery(
     @CurrentWorkspaceId() workspaceId: string,
     @Param('id', ParseUUIDPipe) deliveryId: string,
+    @Req() request: AuthenticatedRequest,
   ): Promise<ReplayDeliveryResponse> {
-    return this.#deliveriesService.replayDelivery(workspaceId, deliveryId);
+    return this.#deliveriesService.replayDelivery(workspaceId, deliveryId, resolveRestTriggerSource(request));
   }
 
   @Post(':id/cancel')

@@ -12,10 +12,19 @@ export interface ProviderContent {
   readonly text?: string;
 }
 
+export interface SignedRequest {
+  readonly headers: Readonly<Record<string, string>>;
+  readonly rawBody: string;
+}
+
 export interface ProviderSendMetadata {
   readonly eventId?: string;
   readonly eventName?: string;
   readonly deliveryId?: string;
+  /** Owning tenant; scopes the sandbox sink SSRF exemption. */
+  readonly workspaceId?: string;
+  /** Called with the signature headers and exact body of a signed webhook, before it is sent. */
+  readonly onSigned?: (signed: SignedRequest) => void;
   readonly workspaceSigningSecret?: string;
   /** Rotated-out secret still inside its grace window; adds a second `v1=` entry to the signature header. */
   readonly previousSigningSecret?: string;
@@ -31,6 +40,7 @@ export interface ProviderSendRequest {
 
 export interface ProviderTestContext {
   readonly target?: string;
+  readonly workspaceId?: string;
   readonly workspaceSigningSecret?: string;
 }
 

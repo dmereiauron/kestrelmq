@@ -260,6 +260,7 @@ describe('DeliveriesService & cursor utilities', () => {
       data: {
         status: DeliveryStatus.PENDING,
         nextRetryAt: null,
+        triggeredBy: 'api',
       },
       select: {
         id: true,
