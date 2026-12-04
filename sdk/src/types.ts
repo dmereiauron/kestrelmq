@@ -163,6 +163,8 @@ export interface DeliveryDetailResponse extends Omit<DeliveryListItem, 'event' |
     readonly eventName: string;
     readonly templateId: string | null;
     readonly targetOverride: string | null;
+    readonly condition?: unknown;
+    readonly payloadTransform?: string | null;
     readonly isActive: boolean;
   } | null;
   readonly attempts: readonly DeliveryAttemptAuditItem[];

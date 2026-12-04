@@ -56,6 +56,8 @@ describe('IngestionService & EventsController', () => {
     integrationId: randomUUID(),
     templateId: null,
     targetOverride: null,
+    condition: null,
+    payloadTransform: null,
     isActive: true,
     createdAt: new Date('2026-11-27T18:00:00.000Z'),
     integration: {
@@ -204,6 +206,8 @@ describe('IngestionService & EventsController', () => {
         integrationId: int1Id,
         templateId: null,
         targetOverride: null,
+        condition: null,
+        payloadTransform: null,
         isActive: true,
         createdAt,
         integration: {
@@ -221,6 +225,8 @@ describe('IngestionService & EventsController', () => {
         integrationId: int2Id,
         templateId: null,
         targetOverride: null,
+        condition: null,
+        payloadTransform: null,
         isActive: true,
         createdAt,
         integration: {
@@ -347,6 +353,8 @@ describe('IngestionService & EventsController', () => {
         integrationId,
         templateId: null,
         targetOverride: null,
+        condition: null,
+        payloadTransform: null,
         isActive: true,
         createdAt: new Date(),
         integration: {
@@ -640,5 +648,107 @@ describe('IngestionService & EventsController', () => {
 
     expect(res2.deliveryIds).toEqual([explicitDelId]);
     expect(deliveryCreateMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('evaluates persisted JsonLogic conditions during ingestion and skips Delivery + BullMQ enqueue when filtered out', async () => {
+    const workspaceId = randomUUID();
+    const vipRuleId = randomUUID();
+    const budgetRuleId = randomUUID();
+    const vipIntId = randomUUID();
+    const budgetIntId = randomUUID();
+    const now = new Date();
+
+    const candidateRules: MatchedRoutingRuleRecord[] = [
+      {
+        ...ruleFixture(),
+        id: vipRuleId,
+        workspaceId,
+        eventName: 'order.paid',
+        integrationId: vipIntId,
+        condition: { '>=': [{ var: 'payload.amount' }, 500] },
+        integration: {
+          id: vipIntId,
+          channel: IntegrationChannel.WEBHOOK,
+          provider: IntegrationProvider.CUSTOM_WEBHOOK,
+          isActive: true,
+        },
+      },
+      {
+        ...ruleFixture(),
+        id: budgetRuleId,
+        workspaceId,
+        eventName: 'order.paid',
+        integrationId: budgetIntId,
+        condition: { '<': [{ var: 'payload.amount' }, 100] },
+        integration: {
+          id: budgetIntId,
+          channel: IntegrationChannel.TELEGRAM,
+          provider: IntegrationProvider.TELEGRAM_BOT,
+          isActive: true,
+        },
+      },
+    ];
+
+    // Case 1: Missing payload.amount -> neither >= 500 nor < 100 matches -> 0 deliveries, 0 BullMQ jobs
+    findMatchingRulesMock.mockResolvedValueOnce(candidateRules);
+    const filteredOutEventId = randomUUID();
+    eventCreateMock.mockResolvedValueOnce({
+      id: filteredOutEventId,
+      workspaceId,
+      idempotencyKey: 'idem-filtered-out',
+      eventName: 'order.paid',
+      recipient: {},
+      payload: { orderId: 'ord_missing_amount' },
+      scheduledFor: null,
+      schemaWarnings: null,
+      direction: EventDirection.OUTBOUND,
+      inboundSourceId: null,
+      createdAt: now,
+    });
+
+    const skippedRes = await service.ingestEvent(
+      workspaceId,
+      { event: 'order.paid', payload: { orderId: 'ord_missing_amount' } },
+      'idem-filtered-out',
+    );
+    expect(skippedRes.eventId).toBe(filteredOutEventId);
+    expect(skippedRes.deliveryIds).toEqual([]);
+    expect(skippedRes.deliveries).toEqual([]);
+    expect(deliveryCreateMock).not.toHaveBeenCalled();
+    expect(addBulkMock).not.toHaveBeenCalled();
+
+    // Case 2: payload.amount = 750 -> only vipRuleId matches
+    findMatchingRulesMock.mockResolvedValueOnce(candidateRules);
+    const matchedEventId = randomUUID();
+    const matchedDelId = randomUUID();
+    eventCreateMock.mockResolvedValueOnce({
+      id: matchedEventId,
+      workspaceId,
+      idempotencyKey: 'idem-vip-750',
+      eventName: 'order.paid',
+      recipient: {},
+      payload: { orderId: 'ord_vip', amount: 750 },
+      scheduledFor: null,
+      schemaWarnings: null,
+      direction: EventDirection.OUTBOUND,
+      inboundSourceId: null,
+      createdAt: now,
+    });
+    deliveryCreateMock.mockResolvedValueOnce({
+      id: matchedDelId,
+      routingRuleId: vipRuleId,
+      integrationId: vipIntId,
+      status: DeliveryStatus.PENDING,
+      maxAttempts: 5,
+    });
+
+    const matchedRes = await service.ingestEvent(
+      workspaceId,
+      { event: 'order.paid', payload: { orderId: 'ord_vip', amount: 750 } },
+      'idem-vip-750',
+    );
+    expect(matchedRes.deliveryIds).toEqual([matchedDelId]);
+    expect(deliveryCreateMock).toHaveBeenCalledTimes(1);
+    expect(addBulkMock).toHaveBeenCalledTimes(1);
   });
 });

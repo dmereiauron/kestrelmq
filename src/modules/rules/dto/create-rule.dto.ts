@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsBoolean,
+  IsObject,
   IsOptional,
   IsString,
   IsUUID,
@@ -56,6 +57,29 @@ export class CreateRuleDto {
   @IsString()
   @MaxLength(512)
   targetOverride?: string | null;
+
+  @ApiPropertyOptional({
+    type: Object,
+    nullable: true,
+    example: { '>=': [{ var: 'payload.amount' }, 500] },
+    description:
+      'Optional JsonLogic filter AST evaluated against { event, payload, recipient }; null or {} disables filtering',
+  })
+  @IsOptional()
+  @IsObject()
+  condition?: Record<string, unknown> | null;
+
+  @ApiPropertyOptional({
+    type: String,
+    nullable: true,
+    maxLength: 32768,
+    example: '{"text":"Order {{payload.orderId}} settled for ${{default payload.amount 0}}"}',
+    description: 'Optional inline Handlebars / JSON payload transformation template',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(32768)
+  payloadTransform?: string | null;
 
   @ApiPropertyOptional({
     example: true,

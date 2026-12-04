@@ -57,6 +57,8 @@ export interface McpRoutingRuleEntry {
   readonly channel: IntegrationChannel | null;
   readonly templateId: string | null;
   readonly targetOverride: string | null;
+  readonly hasCondition: boolean;
+  readonly hasPayloadTransform: boolean;
 }
 
 /** Webhook URLs carry tokens in their path or query, so only the origin of a URL target is exposed. */
@@ -201,6 +203,14 @@ export class WorkspaceResources {
       channel: byId.get(rule.integrationId)?.channel ?? null,
       templateId: rule.templateId,
       targetOverride: redactTarget(rule.targetOverride),
+      hasCondition:
+        rule.condition !== null &&
+        rule.condition !== undefined &&
+        typeof rule.condition === 'object' &&
+        !Array.isArray(rule.condition) &&
+        Object.keys(rule.condition).length > 0,
+      hasPayloadTransform:
+        typeof rule.payloadTransform === 'string' && rule.payloadTransform.trim().length > 0,
     }));
   }
 

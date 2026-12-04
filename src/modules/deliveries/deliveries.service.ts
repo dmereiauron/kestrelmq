@@ -101,6 +101,8 @@ export interface DeliveryDetailResponse extends DeliveryListItem {
     readonly eventName: string;
     readonly templateId: string | null;
     readonly targetOverride: string | null;
+    readonly condition: Prisma.JsonValue | null;
+    readonly payloadTransform: string | null;
     readonly isActive: boolean;
   } | null;
   readonly attempts: readonly DeliveryAttemptAuditItem[];
@@ -249,6 +251,8 @@ export class DeliveriesService {
             eventName: true,
             templateId: true,
             targetOverride: true,
+            condition: true,
+            payloadTransform: true,
             isActive: true,
           },
         },

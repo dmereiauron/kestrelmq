@@ -1672,4 +1672,333 @@ describe('KestrelMQ End-to-End Integration Suite (Testcontainers)', () => {
       await client.close();
     }
   });
+
+  it('Flow 13 (KAN-9): Routing rule JsonLogic content filters, missing-field relational safety, Slack/Telegram JSON payloadTransforms, and VIEWER RBAC', async () => {
+    env.sink.clearRequests('/sink/slack-vip');
+    env.sink.clearRequests('/sink/tg-budget');
+
+    const wsRes = await httpJson<CreatedWorkspaceResponse>(env.apiBaseUrl, '/v1/workspaces', {
+      method: 'POST',
+      token: accessToken,
+      json: {
+        name: 'KAN-9 Filters & Transforms',
+        slug: `kan9-e2e-${randomBytes(3).toString('hex')}`,
+      },
+    });
+    expect(wsRes.status).toBe(201);
+    const kan9WorkspaceId = wsRes.body.id;
+    const kan9SigningSecret = wsRes.body.webhookSigningSecret;
+
+    const kan9KeyRes = await httpJson<CreatedApiKeyResponse>(
+      env.apiBaseUrl,
+      `/v1/workspaces/${kan9WorkspaceId}/api-keys`,
+      {
+        method: 'POST',
+        token: accessToken,
+        json: { name: 'KAN-9 Ingestion Key' },
+      },
+    );
+    expect(kan9KeyRes.status).toBe(201);
+    const kan9ApiKey = kan9KeyRes.body.apiKey;
+
+    // Register a VIEWER member and verify read-only RBAC on /v1/rules
+    const viewerPassword = `Kestrel!${randomBytes(10).toString('hex')}`;
+    const viewerEmail = `viewer-${randomBytes(4).toString('hex')}@kestrelmq.dev`;
+    const viewerReg = await httpJson<AuthTokenResponse>(env.apiBaseUrl, '/v1/auth/register', {
+      method: 'POST',
+      json: { email: viewerEmail, password: viewerPassword, fullName: 'Read Only Viewer' },
+    });
+    expect(viewerReg.status).toBe(201);
+    const viewerToken = viewerReg.body.accessToken;
+
+    const addViewer = await httpJson<unknown>(
+      env.apiBaseUrl,
+      `/v1/workspaces/${kan9WorkspaceId}/members`,
+      {
+        method: 'POST',
+        token: accessToken,
+        json: { email: viewerEmail, role: 'VIEWER' },
+      },
+    );
+    expect(addViewer.status).toBe(201);
+
+    const slackIntRes = await httpJson<IntegrationResponse>(env.apiBaseUrl, '/v1/integrations', {
+      method: 'POST',
+      token: accessToken,
+      workspaceId: kan9WorkspaceId,
+      json: {
+        name: 'Slack Incoming Webhook Sink',
+        channel: 'WEBHOOK',
+        provider: 'CUSTOM_WEBHOOK',
+        credentials: { url: env.sink.urlFor('/sink/slack-vip') },
+      },
+    });
+    expect(slackIntRes.status).toBe(201);
+
+    const tgWebhookIntRes = await httpJson<IntegrationResponse>(
+      env.apiBaseUrl,
+      '/v1/integrations',
+      {
+        method: 'POST',
+        token: accessToken,
+        workspaceId: kan9WorkspaceId,
+        json: {
+          name: 'Telegram Bot API Webhook Sink',
+          channel: 'WEBHOOK',
+          provider: 'CUSTOM_WEBHOOK',
+          credentials: { url: env.sink.urlFor('/sink/tg-budget') },
+        },
+      },
+    );
+    expect(tgWebhookIntRes.status).toBe(201);
+
+    // 1. Reject invalid JsonLogic AST, prototype-pollution path, and malformed Handlebars with 400 problem+json
+    for (const badBody of [
+      {
+        eventName: 'checkout.completed',
+        integrationId: slackIntRes.body.id,
+        condition: { log: ['forbidden-op'] },
+      },
+      {
+        eventName: 'checkout.completed',
+        integrationId: slackIntRes.body.id,
+        condition: { '==': [{ var: '__proto__.polluted' }, true] },
+      },
+      {
+        eventName: 'checkout.completed',
+        integrationId: slackIntRes.body.id,
+        payloadTransform: '{"text":"{{#if payload.vip}}unclosed"}',
+      },
+    ]) {
+      const badRes = await httpJson<{ readonly status: number }>(env.apiBaseUrl, '/v1/rules', {
+        method: 'POST',
+        token: accessToken,
+        workspaceId: kan9WorkspaceId,
+        json: badBody,
+      });
+      expect(badRes.status).toBe(400);
+      expect(badRes.headers.get('content-type')).toContain('application/problem+json');
+    }
+
+    // VIEWER cannot create rules (403)
+    const viewerCreate = await httpJson<{ readonly status: number }>(env.apiBaseUrl, '/v1/rules', {
+      method: 'POST',
+      token: viewerToken,
+      workspaceId: kan9WorkspaceId,
+      json: {
+        eventName: 'checkout.completed',
+        integrationId: slackIntRes.body.id,
+      },
+    });
+    expect(viewerCreate.status).toBe(403);
+
+    // 2. Create VIP Slack Block Kit rule (amount >= 500 AND tier in [PRO, ENTERPRISE])
+    const vipRuleRes = await httpJson<RoutingRuleResponse>(env.apiBaseUrl, '/v1/rules', {
+      method: 'POST',
+      token: accessToken,
+      workspaceId: kan9WorkspaceId,
+      json: {
+        eventName: 'checkout.completed',
+        integrationId: slackIntRes.body.id,
+        condition: {
+          and: [
+            { '>=': [{ var: 'payload.amount' }, 500] },
+            { in: [{ var: 'payload.tier' }, ['PRO', 'ENTERPRISE']] },
+          ],
+        },
+        payloadTransform: `{
+          "channel": "{{default recipient.slackChannel '#sales'}}",
+          "text": "[{{event}}] {{payload.orderId}} by {{default payload.customer.name 'Guest'}}",
+          "eventId": "{{eventId}}",
+          "note": "{{payload.note}}",
+          "amount": {{payload.amount}},
+          "discount": {{payload.discount}},
+          "items": {{{json payload.items}}}
+        }`,
+      },
+    });
+    expect(vipRuleRes.status).toBe(201);
+    expect(vipRuleRes.body.condition).toEqual({
+      and: [
+        { '>=': [{ var: 'payload.amount' }, 500] },
+        { in: [{ var: 'payload.tier' }, ['PRO', 'ENTERPRISE']] },
+      ],
+    });
+    expect(vipRuleRes.body.payloadTransform).toContain('{{payload.orderId}}');
+
+    // Create Budget Telegram Bot API JSON rule (amount < 100)
+    const budgetRuleRes = await httpJson<RoutingRuleResponse>(env.apiBaseUrl, '/v1/rules', {
+      method: 'POST',
+      token: accessToken,
+      workspaceId: kan9WorkspaceId,
+      json: {
+        eventName: 'checkout.completed',
+        integrationId: tgWebhookIntRes.body.id,
+        condition: { '<': [{ var: 'payload.amount' }, 100] },
+        payloadTransform:
+          '{"chat_id":"{{default recipient.telegramChatId \'-100777\'}}","parse_mode":"HTML","text":"Budget order {{payload.orderId}} (${{payload.amount}})"}',
+      },
+    });
+    expect(budgetRuleRes.status).toBe(201);
+
+    // VIEWER can list rules (200) but cannot PATCH rules (403)
+    const viewerList = await httpJson<RoutingRuleResponse[]>(env.apiBaseUrl, '/v1/rules', {
+      token: viewerToken,
+      workspaceId: kan9WorkspaceId,
+    });
+    expect(viewerList.status).toBe(200);
+    expect(viewerList.body).toHaveLength(2);
+
+    const viewerPatch = await httpJson<unknown>(
+      env.apiBaseUrl,
+      `/v1/rules/${vipRuleRes.body.id}`,
+      {
+        method: 'PATCH',
+        token: viewerToken,
+        workspaceId: kan9WorkspaceId,
+        json: { condition: null },
+      },
+    );
+    expect(viewerPatch.status).toBe(403);
+
+    // 3. Event with missing amount field MUST NOT match `< 100` (no JS null -> 0 coercion) and creates 0 deliveries
+    const missingAmountIngest = await httpJson<{
+      readonly eventId: string;
+      readonly deliveryIds: readonly string[];
+    }>(env.apiBaseUrl, '/v1/events', {
+      method: 'POST',
+      token: kan9ApiKey,
+      headers: { 'Idempotency-Key': 'kan9-missing-amount' },
+      json: {
+        event: 'checkout.completed',
+        payload: { orderId: 'ord_missing_amt', tier: 'PRO' },
+      },
+    });
+    expect(missingAmountIngest.status).toBe(202);
+    expect(missingAmountIngest.body.deliveryIds).toEqual([]);
+    expect(
+      await env.prisma.delivery.count({ where: { eventId: missingAmountIngest.body.eventId } }),
+    ).toBe(0);
+
+    // Event with amount=250 fails both >=500 and <100 -> 0 deliveries
+    const filteredMidIngest = await httpJson<{
+      readonly eventId: string;
+      readonly deliveryIds: readonly string[];
+    }>(env.apiBaseUrl, '/v1/events', {
+      method: 'POST',
+      token: kan9ApiKey,
+      headers: { 'Idempotency-Key': 'kan9-mid-250' },
+      json: {
+        event: 'checkout.completed',
+        payload: { orderId: 'ord_mid_250', amount: 250, tier: 'PRO' },
+      },
+    });
+    expect(filteredMidIngest.status).toBe(202);
+    expect(filteredMidIngest.body.deliveryIds).toEqual([]);
+
+    // 4. Matching VIP event -> transformed Slack JSON signed with HMAC-SHA256
+    const matchedVipIngest = await httpJson<{
+      readonly eventId: string;
+      readonly deliveryIds: readonly string[];
+    }>(env.apiBaseUrl, '/v1/events', {
+      method: 'POST',
+      token: kan9ApiKey,
+      headers: { 'Idempotency-Key': 'kan9-vip-900' },
+      json: {
+        event: 'checkout.completed',
+        recipient: { slackChannel: '#vip-alerts' },
+        payload: {
+          orderId: 'ord_vip_900',
+          amount: 900,
+          tier: 'ENTERPRISE',
+          customer: { name: '' },
+          note: 'Ada "VIP" & Co.\nLine 2',
+          items: ['kestrel-enterprise'],
+        },
+      },
+    });
+    expect(matchedVipIngest.status).toBe(202);
+    expect(matchedVipIngest.body.deliveryIds).toHaveLength(1);
+    const vipDeliveryId = matchedVipIngest.body.deliveryIds[0]!;
+
+    const slackRequests = await env.sink.waitForRequests('/sink/slack-vip', 1, 15_000);
+    const slackReq = slackRequests[0]!;
+    expect(slackReq.parsedJson).toEqual({
+      channel: '#vip-alerts',
+      text: '[checkout.completed] ord_vip_900 by Guest',
+      eventId: matchedVipIngest.body.eventId,
+      note: 'Ada "VIP" & Co.\nLine 2',
+      amount: 900,
+      discount: null,
+      items: ['kestrel-enterprise'],
+    });
+    const slackTs = slackReq.headers['x-kestrelmq-timestamp'] as string;
+    const slackSig = slackReq.headers['x-kestrelmq-signature'] as string;
+    expect(slackSig).toBe(
+      computeExpectedKestrelSignature(slackTs, slackReq.rawBody, kan9SigningSecret),
+    );
+    expect(env.sink.getRequests('/sink/tg-budget')).toHaveLength(0);
+
+    const vipDelivered = await pollUntil(
+      () =>
+        httpJson<{
+          readonly status: string;
+          readonly routingRule: {
+            readonly condition: unknown;
+            readonly payloadTransform: string | null;
+          } | null;
+        }>(env.apiBaseUrl, `/v1/deliveries/${vipDeliveryId}`, {
+          token: accessToken,
+          workspaceId: kan9WorkspaceId,
+        }),
+      (res) => res.body.status === 'DELIVERED',
+      { description: 'KAN-9 VIP transformed webhook delivery' },
+    );
+    expect(vipDelivered.body.routingRule?.condition).toEqual(vipRuleRes.body.condition);
+    expect(vipDelivered.body.routingRule?.payloadTransform).toBe(vipRuleRes.body.payloadTransform);
+
+    // 5. Bulk CSV ingestion respects JsonLogic filters (1 match < 100, 1 mid 300 skipped, 1 missing amount skipped)
+    const bulkCsv = [
+      'event_name,payload,idempotency_key',
+      'checkout.completed,"{""orderId"":""bulk_40"",""amount"":40}",kan9_bulk_1',
+      'checkout.completed,"{""orderId"":""bulk_300"",""amount"":300}",kan9_bulk_2',
+      'checkout.completed,"{""orderId"":""bulk_missing""}",kan9_bulk_3',
+    ].join('\n');
+    const bulkForm = new FormData();
+    bulkForm.append('file', new Blob([bulkCsv], { type: 'text/csv' }), 'kan9.csv');
+    const bulkRes = await fetch(`${env.apiBaseUrl}/v1/events/bulk`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${kan9ApiKey}` },
+      body: bulkForm,
+    });
+    expect(bulkRes.status).toBe(202);
+    const bulkJson = (await bulkRes.json()) as {
+      readonly importedEvents: number;
+      readonly createdDeliveries: number;
+    };
+    expect(bulkJson.importedEvents).toBe(3);
+    expect(bulkJson.createdDeliveries).toBe(1);
+
+    const tgRequests = await env.sink.waitForRequests('/sink/tg-budget', 1, 15_000);
+    expect(tgRequests[0]?.parsedJson).toEqual({
+      chat_id: '-100777',
+      parse_mode: 'HTML',
+      text: 'Budget order bulk_40 ($40)',
+    });
+
+    // 6. PATCH rule clearing condition and payloadTransform to null
+    const clearedRule = await httpJson<RoutingRuleResponse>(
+      env.apiBaseUrl,
+      `/v1/rules/${vipRuleRes.body.id}`,
+      {
+        method: 'PATCH',
+        token: accessToken,
+        workspaceId: kan9WorkspaceId,
+        json: { condition: null, payloadTransform: null },
+      },
+    );
+    expect(clearedRule.status).toBe(200);
+    expect(clearedRule.body.condition).toBeNull();
+    expect(clearedRule.body.payloadTransform).toBeNull();
+  });
 });

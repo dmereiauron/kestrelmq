@@ -1,12 +1,20 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import { getByPath } from '../../common/utils/get-by-path.util.js';
+import { Prisma } from '../../generated/prisma/client.js';
 import { IntegrationChannel, type IntegrationProvider } from '../../generated/prisma/enums.js';
+import { TemplatesService } from '../templates/templates.service.js';
 import type { CreateRuleDto } from './dto/create-rule.dto.js';
 import type { UpdateRuleDto } from './dto/update-rule.dto.js';
 import {
   evaluateJsonLogicCondition,
   type JsonLogicCondition,
+  validateJsonLogicCondition,
 } from './utils/json-logic.util.js';
 
 export interface RoutingRuleResponse {
@@ -16,6 +24,8 @@ export interface RoutingRuleResponse {
   readonly integrationId: string;
   readonly templateId: string | null;
   readonly targetOverride: string | null;
+  readonly condition: Prisma.JsonValue | null;
+  readonly payloadTransform: string | null;
   readonly isActive: boolean;
   readonly createdAt: Date;
 }
@@ -103,17 +113,28 @@ function buildCandidateEventPatterns(eventName: string): string[] {
   return [...patterns];
 }
 
+function toPrismaConditionInput(
+  normalized: Record<string, unknown> | null,
+): Prisma.InputJsonValue | typeof Prisma.DbNull {
+  if (normalized === null) {
+    return Prisma.DbNull;
+  }
+  return normalized as Prisma.InputJsonValue;
+}
+
 @Injectable()
 export class RulesService {
   readonly #prismaService: PrismaService;
+  readonly #templatesService: TemplatesService;
 
-  constructor(prismaService: PrismaService) {
+  constructor(prismaService: PrismaService, @Optional() templatesService?: TemplatesService) {
     this.#prismaService = prismaService;
+    this.#templatesService = templatesService ?? new TemplatesService(prismaService);
   }
 
   async createRule(workspaceId: string, dto: CreateRuleDto): Promise<RoutingRuleResponse> {
     const eventName = normalizeEventPattern(dto.eventName);
-    await this.#assertIntegrationInWorkspace(workspaceId, dto.integrationId);
+    const integration = await this.#assertIntegrationInWorkspace(workspaceId, dto.integrationId);
 
     const templateId = dto.templateId ?? null;
     if (templateId !== null) {
@@ -125,6 +146,12 @@ export class RulesService {
         ? dto.targetOverride.trim() || null
         : null;
 
+    const normalizedCondition = validateJsonLogicCondition(dto.condition) ?? null;
+    const normalizedPayloadTransform = this.#templatesService.validatePayloadTransform(
+      dto.payloadTransform,
+      integration.channel,
+    );
+
     return this.#prismaService.routingRule.create({
       data: {
         workspaceId,
@@ -132,6 +159,8 @@ export class RulesService {
         integrationId: dto.integrationId,
         templateId,
         targetOverride,
+        condition: toPrismaConditionInput(normalizedCondition),
+        payloadTransform: normalizedPayloadTransform,
         isActive: dto.isActive ?? true,
       },
     });
@@ -158,27 +187,34 @@ export class RulesService {
         id: ruleId,
         workspaceId,
       },
-      select: { id: true },
+      select: {
+        id: true,
+        integration: {
+          select: {
+            channel: true,
+          },
+        },
+      },
     });
 
     if (!existing) {
       throw new NotFoundException('Routing rule not found');
     }
 
-    const updateData: {
-      eventName?: string;
-      integrationId?: string;
-      templateId?: string | null;
-      targetOverride?: string | null;
-      isActive?: boolean;
-    } = {};
+    let effectiveChannel: IntegrationChannel | undefined = existing.integration?.channel;
+
+    const updateData: Prisma.RoutingRuleUncheckedUpdateInput = {};
 
     if (dto.eventName !== undefined) {
       updateData.eventName = normalizeEventPattern(dto.eventName);
     }
 
     if (dto.integrationId !== undefined) {
-      await this.#assertIntegrationInWorkspace(workspaceId, dto.integrationId);
+      const targetIntegration = await this.#assertIntegrationInWorkspace(
+        workspaceId,
+        dto.integrationId,
+      );
+      effectiveChannel = targetIntegration.channel;
       updateData.integrationId = dto.integrationId;
     }
 
@@ -194,6 +230,18 @@ export class RulesService {
         dto.targetOverride !== null && dto.targetOverride.trim().length > 0
           ? dto.targetOverride.trim()
           : null;
+    }
+
+    if (dto.condition !== undefined) {
+      const normalizedCondition = validateJsonLogicCondition(dto.condition) ?? null;
+      updateData.condition = toPrismaConditionInput(normalizedCondition);
+    }
+
+    if (dto.payloadTransform !== undefined) {
+      updateData.payloadTransform = this.#templatesService.validatePayloadTransform(
+        dto.payloadTransform,
+        effectiveChannel,
+      );
     }
 
     if (dto.isActive !== undefined) {
@@ -363,18 +411,23 @@ export class RulesService {
     return matches;
   }
 
-  async #assertIntegrationInWorkspace(workspaceId: string, integrationId: string): Promise<void> {
+  async #assertIntegrationInWorkspace(
+    workspaceId: string,
+    integrationId: string,
+  ): Promise<{ readonly id: string; readonly channel?: IntegrationChannel }> {
     const integration = await this.#prismaService.integration.findFirst({
       where: {
         id: integrationId,
         workspaceId,
       },
-      select: { id: true },
+      select: { id: true, channel: true },
     });
 
     if (!integration) {
       throw new BadRequestException('Target integration does not exist in this workspace');
     }
+
+    return integration;
   }
 
   async #assertTemplateInWorkspace(workspaceId: string, templateId: string): Promise<void> {

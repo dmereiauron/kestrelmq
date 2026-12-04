@@ -21,10 +21,18 @@ export interface TemplateSourceLike {
   readonly bodyTemplate: string;
 }
 
+export interface EventMetadataLike {
+  readonly eventId?: string;
+  readonly eventName?: string;
+}
+
 export interface ResolveContentInput {
   readonly channel: IntegrationChannel;
   readonly template: TemplateSourceLike | null;
+  readonly payloadTransform?: string | null;
   readonly payload: Record<string, unknown>;
+  readonly recipient?: Record<string, unknown>;
+  readonly eventMetadata?: EventMetadataLike;
 }
 
 export interface ResolvedNotificationContent {
@@ -39,6 +47,18 @@ export class TemplateResolutionError extends Error {
     super(message);
     this.name = 'TemplateResolutionError';
   }
+}
+
+interface HandlebarsRuntimeContainer {
+  escapeExpression: (value: unknown) => string;
+}
+
+interface HandlebarsRuntimeSpec extends TemplateSpecification {
+  readonly main: (
+    this: unknown,
+    container: HandlebarsRuntimeContainer,
+    ...rest: unknown[]
+  ) => string;
 }
 
 const HANDLEBARS_RUNTIME_OPTIONS: Handlebars.RuntimeOptions = {
@@ -88,16 +108,189 @@ function sanitizeContextValue(
   return sanitized;
 }
 
+function escapeJsonStringContent(value: unknown): string {
+  if (typeof value !== 'string') {
+    if (value instanceof Handlebars.SafeString) {
+      return value.toString();
+    }
+    if (value === null || value === undefined) {
+      return '';
+    }
+    if (!value) {
+      return String(value);
+    }
+    value = String(value);
+  }
+
+  return JSON.stringify(value).slice(1, -1);
+}
+
+function registerSafeHelpers(hb: typeof Handlebars): void {
+  const coalesceHelper = (...args: unknown[]): unknown => {
+    const positionalArgs = args.slice(0, -1);
+    for (const candidate of positionalArgs) {
+      if (candidate !== undefined && candidate !== null && candidate !== '') {
+        return candidate;
+      }
+    }
+    return '';
+  };
+
+  hb.registerHelper('default', coalesceHelper);
+  hb.registerHelper('coalesce', coalesceHelper);
+  hb.registerHelper('json', (...args: unknown[]): Handlebars.SafeString => {
+    const positionalArgs = args.slice(0, -1);
+    const rawValue = positionalArgs[0];
+    const hasFallback = positionalArgs.length >= 2;
+    const effective =
+      rawValue !== undefined && rawValue !== null
+        ? rawValue
+        : hasFallback
+          ? (positionalArgs[1] ?? null)
+          : null;
+    const serialized = JSON.stringify(effective) ?? 'null';
+    return new Handlebars.SafeString(serialized);
+  });
+}
+
+function createConfiguredHandlebars(mode: 'html' | 'json'): typeof Handlebars {
+  const hb = Handlebars.create();
+  hb.logger.log = (): void => {};
+  registerSafeHelpers(hb);
+
+  if (mode === 'json') {
+    const baseTemplate = hb.template.bind(hb);
+    hb.template = <T = unknown>(
+      precompilation: TemplateSpecification,
+    ): Handlebars.TemplateDelegate<T> => {
+      const runtimeSpec = precompilation as HandlebarsRuntimeSpec;
+      const originalMain = runtimeSpec.main;
+      const wrappedSpec: HandlebarsRuntimeSpec = {
+        ...runtimeSpec,
+        main(container: HandlebarsRuntimeContainer, ...rest: unknown[]): string {
+          container.escapeExpression = escapeJsonStringContent;
+          return originalMain.call(this, container, ...rest);
+        },
+      };
+      return baseTemplate<T>(wrappedSpec);
+    };
+  }
+
+  return hb;
+}
+
+function buildUnifiedContext(
+  payload: Record<string, unknown>,
+  recipient?: Record<string, unknown>,
+  eventMetadata?: EventMetadataLike,
+): Record<string, unknown> {
+  const sanitizedPayload = sanitizeContextValue(payload) as Record<string, unknown>;
+  const unified: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
+
+  for (const key of Object.keys(sanitizedPayload)) {
+    if (Object.hasOwn(sanitizedPayload, key)) {
+      unified[key] = sanitizedPayload[key];
+    }
+  }
+
+  if (!Object.hasOwn(sanitizedPayload, 'payload')) {
+    unified['payload'] = sanitizeContextValue(payload);
+  }
+  if (!Object.hasOwn(sanitizedPayload, 'recipient')) {
+    unified['recipient'] = sanitizeContextValue(recipient ?? {});
+  }
+  if (!Object.hasOwn(sanitizedPayload, 'event')) {
+    unified['event'] = eventMetadata?.eventName ?? '';
+  }
+  if (!Object.hasOwn(sanitizedPayload, 'eventId')) {
+    unified['eventId'] = eventMetadata?.eventId ?? '';
+  }
+
+  return unified;
+}
+
+/**
+ * Replaces bare empty JSON value slots produced by missing unquoted Handlebars variables
+ * (e.g. `"amount": ,` or `"amount": }` outside string literals) with `null`.
+ */
+export function repairBareEmptyJsonSlots(rawJson: string): string {
+  const chunks: string[] = [];
+  const containerStack: ('{' | '[')[] = [];
+  let inString = false;
+  let escaped = false;
+  let lastToken: ':' | '[' | ',' | 'other' | null = null;
+
+  for (let i = 0; i < rawJson.length; i += 1) {
+    const ch = rawJson[i]!;
+
+    if (inString) {
+      chunks.push(ch);
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+        lastToken = 'other';
+      }
+      continue;
+    }
+
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+      chunks.push(ch);
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+      chunks.push(ch);
+      continue;
+    }
+
+    const currentContainer = containerStack[containerStack.length - 1];
+
+    if (lastToken === ':' && (ch === ',' || ch === '}')) {
+      chunks.push('null');
+    } else if (currentContainer === '[') {
+      if (lastToken === '[' && ch === ',') {
+        chunks.push('null');
+      } else if (lastToken === ',' && (ch === ',' || ch === ']')) {
+        chunks.push('null');
+      }
+    }
+
+    chunks.push(ch);
+
+    if (ch === '{' || ch === '[') {
+      containerStack.push(ch);
+      lastToken = ch === '[' ? '[' : 'other';
+    } else if (ch === '}' || ch === ']') {
+      containerStack.pop();
+      lastToken = 'other';
+    } else if (ch === ':') {
+      lastToken = ':';
+    } else if (ch === ',') {
+      lastToken = ',';
+    } else {
+      lastToken = 'other';
+    }
+  }
+
+  return chunks.join('');
+}
+
 @Injectable()
 export class TemplatesService {
   readonly #prismaService: PrismaService;
   readonly #handlebars: typeof Handlebars;
+  readonly #jsonHandlebars: typeof Handlebars;
   readonly #compiledCache = new Map<string, Handlebars.TemplateDelegate>();
+  readonly #jsonCompiledCache = new Map<string, Handlebars.TemplateDelegate>();
 
   constructor(prismaService: PrismaService) {
     this.#prismaService = prismaService;
-    this.#handlebars = Handlebars.create();
-    this.#handlebars.logger.log = (): void => {};
+    this.#handlebars = createConfiguredHandlebars('html');
+    this.#jsonHandlebars = createConfiguredHandlebars('json');
   }
 
   async createTemplate(
@@ -227,19 +420,119 @@ export class TemplatesService {
     }
   }
 
+  validatePayloadTransform(
+    source: string | null | undefined,
+    channel?: IntegrationChannel,
+  ): string | null {
+    if (source === null || source === undefined) {
+      return null;
+    }
+
+    const trimmed = source.trim();
+    if (trimmed.length === 0) {
+      return null;
+    }
+
+    let ast: hbs.AST.Program;
+    try {
+      ast = this.#jsonHandlebars.parse(trimmed);
+      this.#jsonHandlebars.precompile(ast);
+    } catch (error: unknown) {
+      const reason = error instanceof Error ? error.message : 'Syntax error';
+      throw new BadRequestException(
+        `Invalid Handlebars syntax in payloadTransform: ${reason}`,
+      );
+    }
+
+    if (
+      channel === IntegrationChannel.WEBHOOK &&
+      (trimmed.startsWith('{') || trimmed.startsWith('[')) &&
+      ast.body.every((stmt) => stmt.type === 'ContentStatement')
+    ) {
+      try {
+        JSON.parse(trimmed);
+      } catch (error: unknown) {
+        const reason = error instanceof Error ? error.message : 'Invalid JSON';
+        throw new BadRequestException(
+          `Invalid static JSON in payloadTransform: ${reason}`,
+        );
+      }
+    }
+
+    return trimmed;
+  }
+
   renderTemplate(source: string, variables: Record<string, unknown>): string {
-    const compiled = this.#getOrCompile(source);
+    const compiled = this.#getOrCompile(source, 'html');
+    const safeContext = sanitizeContextValue(variables) as Record<string, unknown>;
+    return compiled(safeContext, HANDLEBARS_RUNTIME_OPTIONS);
+  }
+
+  renderJsonTemplate(source: string, variables: Record<string, unknown>): string {
+    const compiled = this.#getOrCompile(source, 'json');
     const safeContext = sanitizeContextValue(variables) as Record<string, unknown>;
     return compiled(safeContext, HANDLEBARS_RUNTIME_OPTIONS);
   }
 
   resolveContent(input: ResolveContentInput): ResolvedNotificationContent {
-    if (input.template !== null) {
-      const renderedBody = this.renderTemplate(input.template.bodyTemplate, input.payload);
+    const trimmedTransform =
+      input.payloadTransform !== undefined && input.payloadTransform !== null
+        ? input.payloadTransform.trim()
+        : '';
+
+    const effectiveTemplate: TemplateSourceLike | null =
+      trimmedTransform.length > 0
+        ? {
+            subjectTemplate: input.template?.subjectTemplate ?? null,
+            bodyTemplate: trimmedTransform,
+          }
+        : input.template;
+
+    if (effectiveTemplate !== null) {
+      const unifiedContext = buildUnifiedContext(
+        input.payload,
+        input.recipient,
+        input.eventMetadata,
+      );
+
       const renderedSubject =
-        input.template.subjectTemplate !== null
-          ? this.renderTemplate(input.template.subjectTemplate, input.payload).trim()
+        effectiveTemplate.subjectTemplate !== null
+          ? this.#getOrCompile(effectiveTemplate.subjectTemplate, 'html')(
+              unifiedContext,
+              HANDLEBARS_RUNTIME_OPTIONS,
+            ).trim()
           : undefined;
+
+      if (input.channel === IntegrationChannel.WEBHOOK) {
+        const rawRendered = this.#getOrCompile(effectiveTemplate.bodyTemplate, 'json')(
+          unifiedContext,
+          HANDLEBARS_RUNTIME_OPTIONS,
+        );
+        const trimmedTemplateBody = effectiveTemplate.bodyTemplate.trim();
+        let finalBody = rawRendered;
+
+        if (trimmedTemplateBody.startsWith('{') || trimmedTemplateBody.startsWith('[')) {
+          finalBody = repairBareEmptyJsonSlots(rawRendered);
+          try {
+            JSON.parse(finalBody);
+          } catch (error: unknown) {
+            const reason = error instanceof Error ? error.message : 'Malformed JSON output';
+            throw new TemplateResolutionError(
+              `Webhook JSON template rendered invalid JSON: ${reason}`,
+            );
+          }
+        }
+
+        return {
+          ...(renderedSubject && renderedSubject.length > 0 ? { subject: renderedSubject } : {}),
+          body: finalBody,
+        };
+      }
+
+      const renderedBody = this.#getOrCompile(effectiveTemplate.bodyTemplate, 'html')(
+        unifiedContext,
+        HANDLEBARS_RUNTIME_OPTIONS,
+      );
 
       if (input.channel === IntegrationChannel.EMAIL) {
         const effectiveSubject =
@@ -287,7 +580,7 @@ export class TemplatesService {
       };
     }
 
-    // BYOT (Bring Your Own Template) fallback when templateId is null (SPEC.md §3.3 Step 5)
+    // BYOT (Bring Your Own Template) fallback when templateId and payloadTransform are null (SPEC.md §3.3 Step 5)
     const rawSubject = readNonEmptyString(input.payload['subject'])?.trim();
     const rawHtml = readNonEmptyString(input.payload['html']);
     const rawText = readNonEmptyString(input.payload['text']);
@@ -335,23 +628,26 @@ export class TemplatesService {
     }
   }
 
-  #getOrCompile(source: string): Handlebars.TemplateDelegate {
-    const cached = this.#compiledCache.get(source);
+  #getOrCompile(source: string, mode: 'html' | 'json'): Handlebars.TemplateDelegate {
+    const cache = mode === 'json' ? this.#jsonCompiledCache : this.#compiledCache;
+    const compiler = mode === 'json' ? this.#jsonHandlebars : this.#handlebars;
+
+    const cached = cache.get(source);
     if (cached) {
       return cached;
     }
 
     this.validateTemplateSyntax(source);
-    const compiled = this.#handlebars.compile(source);
+    const compiled = compiler.compile(source);
 
-    if (this.#compiledCache.size >= MAX_COMPILED_CACHE_SIZE) {
-      const oldestKey = this.#compiledCache.keys().next().value;
+    if (cache.size >= MAX_COMPILED_CACHE_SIZE) {
+      const oldestKey = cache.keys().next().value;
       if (oldestKey !== undefined) {
-        this.#compiledCache.delete(oldestKey);
+        cache.delete(oldestKey);
       }
     }
 
-    this.#compiledCache.set(source, compiled);
+    cache.set(source, compiled);
     return compiled;
   }
 }

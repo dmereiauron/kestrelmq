@@ -131,6 +131,8 @@ describe('WorkspaceResources', () => {
         templateId: null,
         isActive: true,
         targetOverride: 'https://hooks.slack.com/services/T0/B0/sekret-token?key=abc',
+        condition: { '>=': [{ var: 'payload.amount' }, 500] },
+        payloadTransform: '{"Authorization":"sekret-inline-token","text":"{{payload.orderId}}"}',
       },
     ]);
     listIntegrations.mockResolvedValue([
@@ -158,6 +160,8 @@ describe('WorkspaceResources', () => {
     expect(rules[0]).toMatchObject({
       integrationName: 'Ops',
       targetOverride: 'https://hooks.slack.com/[REDACTED]',
+      hasCondition: true,
+      hasPayloadTransform: true,
     });
     expect(JSON.stringify([rules, integrations])).not.toMatch(/sekret|ciphertext|iv-blob|tag-blob/);
   });

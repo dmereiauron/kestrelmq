@@ -214,14 +214,16 @@ model Template {
 
 /// 7. Event-to-channel routing rules
 model RoutingRule {
-  id             String   @id @default(uuid()) @db.Uuid
-  workspaceId    String   @map("workspace_id") @db.Uuid
-  eventName      String   @map("event_name")
-  integrationId  String   @map("integration_id") @db.Uuid
-  templateId     String?  @map("template_id") @db.Uuid
-  targetOverride String?  @map("target_override")
-  isActive       Boolean  @default(true) @map("is_active")
-  createdAt      DateTime @default(now()) @map("created_at")
+  id               String   @id @default(uuid()) @db.Uuid
+  workspaceId      String   @map("workspace_id") @db.Uuid
+  eventName        String   @map("event_name")
+  integrationId    String   @map("integration_id") @db.Uuid
+  templateId       String?  @map("template_id") @db.Uuid
+  targetOverride   String?  @map("target_override")
+  condition        Json?    @map("condition")
+  payloadTransform String?  @map("payload_transform") @db.Text
+  isActive         Boolean  @default(true) @map("is_active")
+  createdAt        DateTime @default(now()) @map("created_at")
 
   workspace   Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   integration Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)

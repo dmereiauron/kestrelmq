@@ -1156,6 +1156,173 @@ describe('DeliveryProcessor (@Processor("deliveries"))', () => {
     expect(breakerFailureMock).not.toHaveBeenCalled();
     expect(recordUsageMock).toHaveBeenCalledWith(workspaceId);
   });
+
+  it('applies routingRule.payloadTransform for Slack/Webhook JSON and Telegram HTML deliveries, and fails terminally without tripping CircuitBreaker on invalid JSON output', async () => {
+    const workspaceId = randomUUID();
+    const eventId = randomUUID();
+    const deliveryId = randomUUID();
+    const integrationId = randomUUID();
+    const signingSecret = randomBytes(24).toString('hex');
+
+    // 1. Slack Incoming Webhook via CUSTOM_WEBHOOK with inline payloadTransform
+    deliveryFindUniqueMock.mockResolvedValueOnce({
+      id: deliveryId,
+      workspaceId,
+      eventId,
+      status: DeliveryStatus.PENDING,
+      attemptCount: 0,
+      maxAttempts: 5,
+      workspace: { webhookSigningSecret: signingSecret },
+      event: {
+        id: eventId,
+        eventName: 'order.paid',
+        direction: EventDirection.OUTBOUND,
+        recipient: { slackChannel: '#revenue' },
+        payload: {
+          orderId: 'ORD-SLACK-1',
+          amount: 1250,
+          note: 'Big "Enterprise" & Partner deal\nClosed!',
+        },
+        inboundSource: null,
+      },
+      routingRule: {
+        targetOverride: null,
+        payloadTransform:
+          '{"channel":"{{default recipient.slackChannel \'#general\'}}","text":"[{{event}}] {{payload.orderId}}: {{payload.note}}","amount":{{payload.amount}},"coupon":{{payload.coupon}} }',
+        template: null,
+      },
+      integration: {
+        id: integrationId,
+        name: 'Slack Revenue Webhook',
+        channel: IntegrationChannel.WEBHOOK,
+        provider: IntegrationProvider.CUSTOM_WEBHOOK,
+        encryptedCredentials: 'enc',
+        iv: 'iv',
+        authTag: 'tag',
+        isActive: true,
+      },
+    });
+    decryptCredentialsMock.mockReturnValueOnce({
+      url: 'https://hooks.slack.com/services/T000/B000/X000',
+    });
+    providerSendMock.mockResolvedValueOnce({
+      provider: IntegrationProvider.CUSTOM_WEBHOOK,
+      statusCode: 200,
+      responseBody: 'ok',
+      durationMs: 28,
+    });
+
+    await processor.process(makeJob({ deliveryId, workspaceId, eventId }));
+
+    const sentSlackCall = providerSendMock.mock.calls[0]?.[0] as {
+      content: { body: string };
+    };
+    expect(JSON.parse(sentSlackCall.content.body)).toEqual({
+      channel: '#revenue',
+      text: '[order.paid] ORD-SLACK-1: Big "Enterprise" & Partner deal\nClosed!',
+      amount: 1250,
+      coupon: null,
+    });
+
+    // 2. Telegram Bot delivery with inline payloadTransform and template: null
+    providerSendMock.mockClear();
+    deliveryFindUniqueMock.mockResolvedValueOnce({
+      id: deliveryId,
+      workspaceId,
+      eventId,
+      status: DeliveryStatus.PENDING,
+      attemptCount: 0,
+      maxAttempts: 5,
+      workspace: { webhookSigningSecret: signingSecret },
+      event: {
+        id: eventId,
+        eventName: 'order.paid',
+        direction: EventDirection.OUTBOUND,
+        recipient: { telegramChatId: '-100999888' },
+        payload: { orderId: 'ORD-TG-1' },
+        inboundSource: null,
+      },
+      routingRule: {
+        targetOverride: null,
+        payloadTransform:
+          '<b>{{event}}</b> — Order <code>{{payload.orderId}}</code> ({{default payload.tier "STANDARD"}})',
+        template: null,
+      },
+      integration: {
+        id: integrationId,
+        name: 'Telegram Ops Bot',
+        channel: IntegrationChannel.TELEGRAM,
+        provider: IntegrationProvider.TELEGRAM_BOT,
+        encryptedCredentials: 'enc',
+        iv: 'iv',
+        authTag: 'tag',
+        isActive: true,
+      },
+    });
+    decryptCredentialsMock.mockReturnValueOnce({
+      botToken: '123456:ABC-DEF',
+    });
+    providerSendMock.mockResolvedValueOnce({
+      provider: IntegrationProvider.TELEGRAM_BOT,
+      statusCode: 200,
+      responseBody: '{"ok":true}',
+      durationMs: 31,
+    });
+
+    await processor.process(makeJob({ deliveryId, workspaceId, eventId }));
+    expect(providerSendMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        target: '-100999888',
+        content: {
+          body: '<b>order.paid</b> — Order <code>ORD-TG-1</code> (STANDARD)',
+          text: '<b>order.paid</b> — Order <code>ORD-TG-1</code> (STANDARD)',
+        },
+      }),
+    );
+
+    // 3. Invalid rendered JSON in payloadTransform -> TemplateResolutionError -> FAILED without circuit breaker increment
+    breakerFailureMock.mockClear();
+    deliveryFindUniqueMock.mockResolvedValueOnce({
+      id: deliveryId,
+      workspaceId,
+      eventId,
+      status: DeliveryStatus.PENDING,
+      attemptCount: 0,
+      maxAttempts: 5,
+      workspace: { webhookSigningSecret: signingSecret },
+      event: {
+        id: eventId,
+        eventName: 'order.paid',
+        direction: EventDirection.OUTBOUND,
+        recipient: {},
+        payload: { orderId: 'ORD-BAD' },
+        inboundSource: null,
+      },
+      routingRule: {
+        targetOverride: null,
+        payloadTransform: '{"bad": bare_{{payload.orderId}} }',
+        template: null,
+      },
+      integration: {
+        id: integrationId,
+        name: 'Slack Revenue Webhook',
+        channel: IntegrationChannel.WEBHOOK,
+        provider: IntegrationProvider.CUSTOM_WEBHOOK,
+        encryptedCredentials: 'enc',
+        iv: 'iv',
+        authTag: 'tag',
+        isActive: true,
+      },
+    });
+    decryptCredentialsMock.mockReturnValueOnce({
+      url: 'https://hooks.slack.com/services/T000/B000/X000',
+    });
+
+    await expect(
+      processor.process(makeJob({ deliveryId, workspaceId, eventId })),
+    ).rejects.toThrow(UnrecoverableError);
+    expect(breakerFailureMock).not.toHaveBeenCalled();
+  });
 });
 
 describe('recordSignedRequest', () => {
