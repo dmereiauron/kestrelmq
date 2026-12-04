@@ -1,5 +1,5 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   IsEnum,
   IsInt,
@@ -14,6 +14,14 @@ import {
 import { DeliveryStatus } from '../../../generated/prisma/enums.js';
 
 export class ListDeliveriesQueryDto {
+  @ApiPropertyOptional({ minLength: 1, maxLength: 255, description: 'Literal delivery search term' })
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) => typeof value === 'string' ? value.trim() : value)
+  @IsString()
+  @MinLength(1)
+  @MaxLength(255)
+  q?: string;
+
   @ApiPropertyOptional({
     minimum: 1,
     maximum: 100,

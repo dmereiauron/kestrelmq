@@ -86,6 +86,7 @@ export interface BulkIngestResponse {
 }
 
 export interface ListDeliveriesParams {
+  readonly q?: string;
   readonly limit?: number;
   readonly cursor?: string;
   readonly status?: DeliveryStatus;

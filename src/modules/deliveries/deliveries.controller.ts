@@ -41,7 +41,7 @@ export class DeliveriesController {
 
   @Get()
   @Roles(WorkspaceRole.OWNER, WorkspaceRole.ADMIN, WorkspaceRole.VIEWER)
-  @ApiOperation({ summary: 'List deliveries using zero-OFFSET keyset cursor pagination' })
+  @ApiOperation({ summary: 'List or search deliveries using zero-OFFSET keyset cursor pagination' })
   @ApiOkResponse({ description: 'Keyset-paginated list of workspace deliveries' })
   async listDeliveries(
     @CurrentWorkspaceId() workspaceId: string,

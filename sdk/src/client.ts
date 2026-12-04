@@ -227,6 +227,7 @@ export class KestrelClient {
       method: 'GET',
       path: '/deliveries',
       query: {
+        q: params.q,
         limit: params.limit,
         cursor: params.cursor,
         status: params.status,

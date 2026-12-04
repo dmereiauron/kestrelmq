@@ -278,3 +278,16 @@ describe('@kestrelmq/sdk — KestrelClient & KestrelApiError', () => {
     ).rejects.toBeInstanceOf(KestrelTimeoutError);
   });
 });
+
+
+describe('delivery search serialization', () => {
+  it('encodes q literally and preserves the omitted-q list request', async () => {
+    const fetchSpy = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => jsonResponse({ data: [], nextCursor: null, hasMore: false }));
+    const client = new KestrelClient({ baseUrl: 'https://api.kestrelmq.dev', apiKey: 'kmq_live_test', fetch: fetchSpy });
+    const q = "日本語 %_\\' &?=+";
+    await client.deliveries.list({ q, limit: 20 });
+    expect(new URL(String(fetchSpy.mock.calls[0]?.[0])).searchParams.get('q')).toBe(q);
+    await client.deliveries.list();
+    expect(String(fetchSpy.mock.calls[1]?.[0])).toBe('https://api.kestrelmq.dev/v1/deliveries');
+  });
+});

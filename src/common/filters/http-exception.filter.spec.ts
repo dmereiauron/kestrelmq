@@ -209,3 +209,15 @@ describe('HttpExceptionFilter (RFC 9457)', () => {
     });
   });
 });
+
+
+it('redacts search terms in validation instances and unexpected-error logs', () => {
+  const spy = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+  const filter = new HttpExceptionFilter();
+  const { host, getResult } = createMockHost('/v1/deliveries?q=private-term');
+  filter.catch(new BadRequestException(['q must be shorter than or equal to 255 characters']), host);
+  expect(JSON.stringify(getResult())).not.toContain('private-term');
+  filter.catch(new Error('private-term'), host);
+  expect(JSON.stringify(spy.mock.calls)).not.toContain('private-term');
+  spy.mockRestore();
+});

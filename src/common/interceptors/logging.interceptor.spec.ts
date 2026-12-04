@@ -195,3 +195,20 @@ describe('LoggingInterceptor', () => {
     expect(parsed['name']).toBe('replay_delivery');
   });
 });
+
+
+describe('Delivery search log privacy', () => {
+  afterEach(() => vi.restoreAllMocks());
+  it.each([false, true])('redacts the query and URL on success/error (%s)', async (fails) => {
+    const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+    const context = createHttpContext({ method: 'GET', url: '/v1/deliveries?q=private-term&q=second&limit=2', query: { q: ['private-term', 'second'], 'q[]': 'array-private', limit: '2' } });
+    const handler = { handle: () => fails ? throwError(() => new Error('private-term')) : of({ data: [] }) };
+    await firstValueFrom(new LoggingInterceptor().intercept(context, handler)).catch(() => {});
+    const output = String((fails ? warn : log).mock.calls[0]?.[0]);
+    expect(output).not.toContain('private-term');
+    expect(output).not.toContain('second');
+    expect(output).not.toContain('array-private');
+    expect(JSON.parse(output).query.q).toBe('[REDACTED]');
+  });
+});

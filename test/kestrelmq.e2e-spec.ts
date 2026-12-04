@@ -1,7 +1,9 @@
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { KestrelApiError, KestrelClient } from '../sdk/src/index.js';
+import { Prisma } from '../src/generated/prisma/client.js';
+import { DeliveriesService } from '../src/modules/deliveries/deliveries.service.js';
 import { IntegrationChannel } from '../src/generated/prisma/enums.js';
 import type { AuthTokenResponse } from '../src/modules/auth/interfaces/jwt-payload.interface.js';
 import type {
@@ -2001,4 +2003,108 @@ describe('KestrelMQ End-to-End Integration Suite (Testcontainers)', () => {
     expect(clearedRule.body.condition).toBeNull();
     expect(clearedRule.body.payloadTransform).toBeNull();
   });
+  it('KAN-11: PostgreSQL search branches, literal terms, keyset pages, roles and tenant isolation', async () => {
+    const dynamicPassword = `${randomBytes(20).toString('hex')}Aa1!`;
+    const ws = await env.prisma.workspace.create({ data: { name: 'Search', slug: `search-${randomUUID()}`, webhookSigningSecret: randomBytes(32).toString('hex') } });
+    const foreign = await env.prisma.workspace.create({ data: { name: 'Foreign search', slug: `foreign-${randomUUID()}`, webhookSigningSecret: randomBytes(32).toString('hex') } });
+    const service = env.app.get(DeliveriesService);
+    const now = new Date();
+    const literal = "%_\\' OR 1=1 --";
+    const event = await env.prisma.event.create({ data: { workspaceId: ws.id, eventName: `Order.${literal}.日本語`, idempotencyKey: 'Exact-Key', recipient: {}, payload: { 'Dot.Key': null, PrivateKey: 'hidden', nested: { inside: 1 } } } });
+    const statuses = ['PENDING', 'SCHEDULED', 'RETRYING', 'PROCESSING', 'DELIVERED', 'FAILED', 'CANCELED', 'PAUSED'] as const;
+    const rows = await Promise.all(statuses.map((status) => env.prisma.delivery.create({ data: { workspaceId: ws.id, eventId: event.id, status, createdAt: now } })));
+    const otherEvent = await env.prisma.event.create({ data: { workspaceId: foreign.id, eventName: event.eventName, idempotencyKey: 'Exact-Key', payload: event.payload as Prisma.InputJsonValue, recipient: {} } });
+    const otherDelivery = await env.prisma.delivery.create({ data: { workspaceId: foreign.id, eventId: otherEvent.id, status: 'DELIVERED' } });
+    for (const payload of [Prisma.JsonNull, ['Dot.Key'], 'Dot.Key', { nested: { 'Dot.Key': true } }]) {
+      const e = await env.prisma.event.create({ data: { workspaceId: ws.id, eventName: 'nonmatching', payload, recipient: {} } });
+      await env.prisma.delivery.create({ data: { workspaceId: ws.id, eventId: e.id, status: 'CANCELED', createdAt: now } });
+    }
+    await env.prisma.event.create({ data: { workspaceId: ws.id, eventName: event.eventName, payload: {}, recipient: {} } });
+    const queryRaw = vi.spyOn(env.prisma, '$executeRaw');
+    const enqueue = vi.spyOn(env.app.get<import('bullmq').Queue>('BullQueue_deliveries'), 'add');
+    for (const q of ['order.', literal, '日本語', 'Exact-Key', event.id, event.id.toUpperCase(), 'Dot.Key', 'PrivateKey']) {
+      const result = await service.listDeliveries(ws.id, { q });
+      expect(result.data, q).toHaveLength(8);
+      expect(JSON.stringify(result)).not.toContain('hidden');
+      expect(result.data.every((d) => d.workspaceId === ws.id)).toBe(true);
+      expect(result.data[0]?.event).not.toHaveProperty('idempotencyKey');
+      expect(result.data[0]?.event).not.toHaveProperty('payload');
+    }
+    for (const q of ['exact-key', 'dot.key', 'inside', 'hidden', 'bad-uuid', "' UNION SELECT * --"]) {
+      expect((await service.listDeliveries(ws.id, { q })).data, q).toHaveLength(0);
+    }
+    for (const [i, status] of statuses.entries()) {
+      expect((await service.listDeliveries(ws.id, { q: status.toLowerCase(), eventName: event.eventName })).data.map((d) => d.id)).toEqual([rows[i]!.id]);
+    }
+    expect((await service.listDeliveries(ws.id, { q: rows[0]!.id })).data.map((d) => d.id)).toEqual([rows[0]!.id]);
+    expect((await service.listDeliveries(ws.id, { q: 'Dot.Key', status: 'FAILED' })).data).toHaveLength(1);
+    expect((await service.listDeliveries(ws.id, { q: 'Dot.Key', integrationId: randomUUID() })).data).toHaveLength(0);
+    const found: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await service.listDeliveries(ws.id, { q: 'Dot.Key', limit: 3, ...(cursor ? { cursor } : {}) });
+      found.push(...page.data.map((d) => d.id));
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor);
+    expect(found).toEqual(rows.map((d) => d.id).sort().reverse());
+    expect(new Set(found).size).toBe(8);
+    expect((await service.listDeliveries(ws.id, { q: otherDelivery.id })).data).toHaveLength(0);
+    await expect(service.getDeliveryById(ws.id, otherDelivery.id)).rejects.toThrow('Delivery not found');
+    expect(queryRaw).not.toHaveBeenCalled();
+    expect(enqueue).not.toHaveBeenCalled();
+    queryRaw.mockRestore(); enqueue.mockRestore();
+
+    for (const role of ['OWNER', 'ADMIN', 'VIEWER'] as const) {
+      const auth = await httpJson<AuthTokenResponse>(env.apiBaseUrl, '/v1/auth/register', { method: 'POST', json: { email: `search-${randomUUID()}@example.com`, password: dynamicPassword, fullName: role } });
+      expect(auth.status).toBe(201);
+      await env.prisma.workspaceMember.create({ data: { workspaceId: ws.id, userId: auth.body.user.id, role } });
+      const options = { token: auth.body.accessToken, workspaceId: ws.id };
+      const result = await httpJson<{ data: { id: string }[] }>(env.apiBaseUrl, '/v1/deliveries?q=Dot.Key', options);
+      expect(result.status, role).toBe(200);
+      expect(result.body.data).toHaveLength(8);
+      expect((await httpJson(env.apiBaseUrl, `/v1/deliveries/${otherDelivery.id}`, options)).status).toBe(404);
+      expect((await httpJson(env.apiBaseUrl, '/v1/deliveries?q=Dot.Key', { ...options, workspaceId: foreign.id })).status).toBe(403);
+      for (const invalid of ['q=', 'q=%20%20', `q=${'x'.repeat(256)}`, 'q=a&q=b', 'q=Dot.Key&cursor=invalid']) {
+        const res = await httpJson<{ instance: string }>(env.apiBaseUrl, `/v1/deliveries?${invalid}`, options);
+        expect(res.status, invalid).toBe(400);
+        expect(res.headers.get('content-type')).toContain('application/problem+json');
+        expect(res.body.instance).not.toContain('Dot.Key');
+      }
+      if (role === 'VIEWER') {
+        expect((await httpJson(env.apiBaseUrl, `/v1/deliveries/${rows[0]!.id}/cancel`, { ...options, method: 'POST' })).status).toBe(403);
+      }
+      if (role === 'OWNER') {
+        const ownerKey = await httpJson<CreatedApiKeyResponse>(env.apiBaseUrl, `/v1/workspaces/${ws.id}/api-keys`, { method: 'POST', token: auth.body.accessToken, json: { name: 'search' } });
+        expect(ownerKey.status).toBe(201);
+        expect((await httpJson(env.apiBaseUrl, '/v1/deliveries?q=Dot.Key', { headers: { 'x-api-key': ownerKey.body.apiKey } })).status).toBe(200);
+        await httpJson(env.apiBaseUrl, `/internal/workspaces/${ws.id}/status`, { method: 'PATCH', headers: { 'x-internal-secret': E2E_CORE_ADMIN_SECRET }, json: { isSuspended: true } });
+        // Existing read policy: suspension guards ingestion, not delivery-list API-key reads.
+        expect((await httpJson(env.apiBaseUrl, '/v1/deliveries?q=Dot.Key', { headers: { 'x-api-key': ownerKey.body.apiKey } })).status).toBe(200);
+      }
+    }
+    expect((await httpJson(env.apiBaseUrl, '/v1/deliveries?q=Dot.Key')).status).toBe(401);
+    const catalog = await env.prisma.$queryRaw<{ indexdef: string }[]>`SELECT indexdef FROM pg_indexes WHERE indexname = 'events_payload_search_gin_idx'`;
+    expect(catalog[0]?.indexdef).toContain('USING gin (payload)');
+    const opclass = await env.prisma.$queryRaw<{ opcname: string }[]>`SELECT opc.opcname FROM pg_index idx JOIN pg_class c ON c.oid = idx.indexrelid JOIN pg_opclass opc ON opc.oid = idx.indclass[0] WHERE c.relname = 'events_payload_search_gin_idx'`;
+    expect(opclass[0]?.opcname).toBe('jsonb_ops');
+    const explain = await env.prisma.$queryRaw<unknown[]>`EXPLAIN (FORMAT JSON) SELECT id FROM events WHERE jsonb_typeof(payload) = 'object' AND payload ? 'Dot.Key'`;
+    expect(JSON.stringify(explain)).toContain('Dot.Key');
+    // Simulate upgrading an existing events table in an isolated schema, timing the actual migration SQL.
+    const { readFileSync } = await import('node:fs');
+    const migration = readFileSync(new URL('../prisma/migrations/20261204220000_event_payload_search_gin/migration.sql', import.meta.url), 'utf8');
+    await env.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`CREATE SCHEMA kan11_migration_check`;
+      await tx.$executeRaw`SET LOCAL search_path TO kan11_migration_check`;
+      await tx.$executeRaw`CREATE TABLE events AS SELECT id, payload FROM public.events`;
+      await tx.$executeRaw`INSERT INTO events SELECT md5(g::text)::uuid, jsonb_build_object('orderId', g, 'padding', repeat('x', 1024)) || CASE WHEN g = 1 THEN '{"rare-key": null}'::jsonb ELSE '{}'::jsonb END FROM generate_series(1, 50000) g`;
+      const started = performance.now();
+      await tx.$executeRawUnsafe(migration);
+      console.info(`KAN-11 index migration on 50k synthetic 1KB events plus existing fixtures: ${(performance.now() - started).toFixed(2)} ms (fixture only; production timing required)`);
+      await tx.$executeRaw`ANALYZE events`;
+      const eligible = await tx.$queryRaw<unknown[]>`EXPLAIN (FORMAT JSON) SELECT id FROM events WHERE jsonb_typeof(payload) = 'object' AND payload ? 'rare-key'`;
+      expect(JSON.stringify(eligible)).toContain('events_payload_search_gin_idx');
+      await tx.$executeRaw`DROP SCHEMA kan11_migration_check CASCADE`;
+    });
+  });
+
 });

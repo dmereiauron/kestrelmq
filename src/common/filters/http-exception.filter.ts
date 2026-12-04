@@ -11,6 +11,7 @@ import type { Response } from 'express';
 import { QueueBackpressureException } from '../queue/queue-backpressure.exception.js';
 import { WorkspaceSuspendedException } from '../workspace/workspace-suspended.exception.js';
 import type { AuthenticatedRequest } from '../interfaces/authenticated-request.interface.js';
+import { isDeliverySearchUrl, redactSearchUrl } from '../utils/search-redaction.util.js';
 import { maskSensitiveData } from '../utils/mask-sensitive.util.js';
 
 export interface ProblemDetails {
@@ -71,7 +72,8 @@ export class HttpExceptionFilter implements ExceptionFilter {
     const request = ctx.getRequest<AuthenticatedRequest>();
     const response = ctx.getResponse<Response>();
 
-    const instance = request.originalUrl || request.url || '/';
+    const rawUrl = request.originalUrl || request.url || '/';
+    const instance = redactSearchUrl(rawUrl);
     const timestamp = new Date().toISOString();
 
     let status = HttpStatus.INTERNAL_SERVER_ERROR;
@@ -111,7 +113,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
           message: 'Unhandled exception caught by HttpExceptionFilter',
           instance,
           requestId: request.requestId,
-          error: maskSensitiveData(exception, { maskPii: true }),
+          error: isDeliverySearchUrl(rawUrl) ? { message: 'Delivery search failed' } : maskSensitiveData(exception, { maskPii: true }),
         }),
       );
     }

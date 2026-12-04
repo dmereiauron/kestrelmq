@@ -99,3 +99,14 @@ A combined `t=<ts>,v1=<sig>,v1=<sig>` header also works; omit `timestamp`.
 ## License
 
 MIT
+
+## Search deliveries (0.3.0)
+
+```ts
+const page = await kestrel.deliveries.list({ q: 'orderId', limit: 20 });
+const next = page.nextCursor
+  ? await kestrel.deliveries.list({ q: 'orderId', limit: 20, cursor: page.nextCursor })
+  : null;
+```
+
+`q` is literal, trimmed to 1–255 characters by Core. It matches case-insensitive event-name substrings and exact lifecycle statuses; case-sensitive exact idempotency keys and top-level payload object keys; and exact event/delivery UUIDs. Dotted keys stay literal. Results contain delivery metadata without payloads or idempotency keys. Omit `q` to preserve normal listing. Deploy the KAN-11 Core migration/API before consumers use this option.
