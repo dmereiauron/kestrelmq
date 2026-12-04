@@ -1,0 +1,146 @@
+name: Jira CI Sync
+
+on:
+  workflow_run:
+    workflows:
+      - "CI & SDK Release"
+      - "CI"
+    types:
+      - completed
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      issue_key:
+        description: "Optional explicit Jira issue key (e.g. KAN-7) to transition to Done"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  sync-jira-done:
+    name: Transition KAN Issue to Done
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')
+
+    steps:
+      - name: Transition linked KAN-* issues to Done
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
+          JIRA_USER_EMAIL: ${{ secrets.JIRA_USER_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          TARGET_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          EXPLICIT_KEY: ${{ inputs.issue_key }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "${JIRA_BASE_URL:-}" || -z "${JIRA_USER_EMAIL:-}" || -z "${JIRA_API_TOKEN:-}" ]]; then
+            echo "::notice::JIRA_* secrets (JIRA_BASE_URL, JIRA_USER_EMAIL, JIRA_API_TOKEN) are not configured; skipping Jira transition."
+            exit 0
+          fi
+
+          BASE_URL="${JIRA_BASE_URL%/}"
+          CANDIDATE_TEXT="${EXPLICIT_KEY:-}"
+
+          if [[ -n "${TARGET_SHA:-}" ]]; then
+            COMMIT_MSG="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${TARGET_SHA}" --jq '.commit.message // empty' 2>/dev/null || true)"
+            PR_META="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${TARGET_SHA}/pulls" --jq '.[] | "\(.title)\n\(.head.ref)"' 2>/dev/null || true)"
+            CANDIDATE_TEXT="$(printf '%s\n%s\n%s\n' "${CANDIDATE_TEXT}" "${COMMIT_MSG}" "${PR_META}")"
+          fi
+
+          ISSUE_KEYS="$(printf '%s\n' "${CANDIDATE_TEXT}" | grep -Eo 'KAN-[0-9]+' | sort -u || true)"
+
+          if [[ -z "${ISSUE_KEYS}" ]]; then
+            echo "No KAN-* issue keys detected in PR title or commit (${TARGET_SHA:-unknown}). Nothing to transition."
+            exit 0
+          fi
+
+          for ISSUE_KEY in ${ISSUE_KEYS}; do
+            echo "Processing ${ISSUE_KEY}..."
+
+            ISSUE_HTTP="$(curl -sS -o /tmp/jira-issue.json -w '%{http_code}' \
+              -u "${JIRA_USER_EMAIL}:${JIRA_API_TOKEN}" \
+              -H "Accept: application/json" \
+              "${BASE_URL}/rest/api/3/issue/${ISSUE_KEY}?fields=status" || echo "000")"
+
+            if [[ "${ISSUE_HTTP}" != "200" ]]; then
+              echo "::warning::Unable to fetch ${ISSUE_KEY} from Jira (HTTP ${ISSUE_HTTP}); skipping."
+              continue
+            fi
+
+            CURRENT_STATUS="$(jq -r '.fields.status.name // ""' /tmp/jira-issue.json)"
+            IS_DONE="$(jq -r 'if (((.fields.status.name // "") | ascii_downcase) == "done" or (.fields.status.statusCategory.key // "") == "done") then "true" else "false" end' /tmp/jira-issue.json)"
+            if [[ "${IS_DONE}" == "true" ]]; then
+              echo "${ISSUE_KEY} is already Done (${CURRENT_STATUS}); skipping."
+              continue
+            fi
+
+            TRANSITIONS_JSON="$(curl -fsSL \
+              -u "${JIRA_USER_EMAIL}:${JIRA_API_TOKEN}" \
+              -H "Accept: application/json" \
+              "${BASE_URL}/rest/api/3/issue/${ISSUE_KEY}/transitions")"
+
+            DONE_ID="$(printf '%s' "${TRANSITIONS_JSON}" | jq -r '
+              (
+                .transitions[]
+                | select(
+                    ((.to.name // "") | ascii_downcase) == "done" or
+                    ((.name // "") | ascii_downcase) == "done" or
+                    (.to.statusCategory.key // "") == "done"
+                  )
+                | .id
+              ) // empty
+            ' | head -n 1)"
+
+            if [[ -z "${DONE_ID}" ]]; then
+              echo "::warning::No 'Done' transition available for ${ISSUE_KEY} from status '${CURRENT_STATUS}'."
+              continue
+            fi
+
+            PAYLOAD="$(jq -n --arg id "${DONE_ID}" '{transition: {id: $id}}')"
+            curl -fsSL -X POST \
+              -u "${JIRA_USER_EMAIL}:${JIRA_API_TOKEN}" \
+              -H "Accept: application/json" \
+              -H "Content-Type: application/json" \
+              -d "${PAYLOAD}" \
+              "${BASE_URL}/rest/api/3/issue/${ISSUE_KEY}/transitions" >/dev/null
+
+            COMMENT_PAYLOAD="$(jq -n \
+              --arg repo "${GITHUB_REPOSITORY}" \
+              --arg sha "${TARGET_SHA:0:7}" \
+              --arg url "${RUN_URL}" \
+              '{
+                body: {
+                  type: "doc",
+                  version: 1,
+                  content: [
+                    {
+                      type: "paragraph",
+                      content: [
+                        { type: "text", text: "Automatically transitioned to Done after green main CI in " },
+                        { type: "text", text: ($repo + " (" + $sha + ")"), marks: [{ type: "link", attrs: { href: $url } }] },
+                        { type: "text", text: "." }
+                      ]
+                    }
+                  ]
+                }
+              }')"
+
+            curl -sS -X POST \
+              -u "${JIRA_USER_EMAIL}:${JIRA_API_TOKEN}" \
+              -H "Accept: application/json" \
+              -H "Content-Type: application/json" \
+              -d "${COMMENT_PAYLOAD}" \
+              "${BASE_URL}/rest/api/3/issue/${ISSUE_KEY}/comment" >/dev/null || true
+
+            echo "Transitioned ${ISSUE_KEY} -> Done."
+          done
