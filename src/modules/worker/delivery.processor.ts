@@ -21,6 +21,7 @@ import type { Prisma } from '../../generated/prisma/client.js';
 import {
   DeliveryStatus,
   EventDirection,
+  IntegrationChannel,
   IntegrationProvider,
 } from '../../generated/prisma/enums.js';
 import { AlertsService } from '../alerts/alerts.service.js';
@@ -39,6 +40,7 @@ import type { ProviderCredentials } from '../providers/schemas/provider-credenti
 import { resolveActivePreviousSecret } from '../workspaces/utils/previous-signing-secret.util.js';
 import { RulesService } from '../rules/rules.service.js';
 import { TemplateResolutionError, TemplatesService } from '../templates/templates.service.js';
+import { TUNNEL_DEFAULT_SENTINEL_URL, tunnelDeliveryId } from '../tunnel/tunnel.constants.js';
 import { UsageReporterService } from '../usage-reporter/usage-reporter.service.js';
 import type { SignedRequest } from '../providers/interfaces/notification-provider.interface.js';
 import { computeBackoffDelayMs, kestrelBackoffStrategy } from './utils/backoff.util.js';
@@ -510,7 +512,7 @@ export class DeliveryProcessor extends WorkerHost {
       readonly integration: {
         readonly id: string;
         readonly name: string;
-        readonly channel: import('../../generated/prisma/enums.js').IntegrationChannel;
+        readonly channel: IntegrationChannel;
         readonly provider: IntegrationProvider;
         readonly encryptedCredentials: string;
         readonly iv: string;
@@ -522,6 +524,36 @@ export class DeliveryProcessor extends WorkerHost {
     recipientObj: Record<string, unknown> | undefined,
     requestSnapshot: Record<string, unknown>,
   ) {
+    if (
+      delivery.integration === null &&
+      delivery.routingRule === null &&
+      delivery.id === tunnelDeliveryId(delivery.event.id)
+    ) {
+      requestSnapshot['channel'] = IntegrationChannel.WEBHOOK;
+      requestSnapshot['provider'] = IntegrationProvider.CUSTOM_WEBHOOK;
+      requestSnapshot['target'] = TUNNEL_DEFAULT_SENTINEL_URL;
+      requestSnapshot['subject'] = null;
+
+      const adapter = this.#providerFactory.getProvider(IntegrationProvider.CUSTOM_WEBHOOK);
+      return adapter.send({
+        credentials: { url: TUNNEL_DEFAULT_SENTINEL_URL },
+        target: TUNNEL_DEFAULT_SENTINEL_URL,
+        content: {
+          body: JSON.stringify(payloadObj),
+        },
+        metadata: {
+          workspaceId: delivery.workspaceId,
+          onSigned: recordSignedRequest(requestSnapshot),
+          eventId: delivery.event.id,
+          eventName: delivery.event.eventName,
+          deliveryId: delivery.id,
+          direction: EventDirection.OUTBOUND,
+          workspaceSigningSecret: delivery.workspace.webhookSigningSecret,
+          previousSigningSecret: this.#resolvePreviousSecret(delivery.workspace),
+        },
+      });
+    }
+
     const integration = delivery.integration;
     if (!integration || !integration.isActive) {
       throw new ProviderConfigurationError(
@@ -572,6 +604,7 @@ export class DeliveryProcessor extends WorkerHost {
         eventId: delivery.event.id,
         eventName: delivery.event.eventName,
         deliveryId: delivery.id,
+        direction: EventDirection.OUTBOUND,
         workspaceSigningSecret: delivery.workspace.webhookSigningSecret,
         previousSigningSecret: this.#resolvePreviousSecret(delivery.workspace),
       },
@@ -619,6 +652,7 @@ export class DeliveryProcessor extends WorkerHost {
         eventId: delivery.event.id,
         eventName: delivery.event.eventName,
         deliveryId: delivery.id,
+        direction: EventDirection.INBOUND,
         workspaceSigningSecret: delivery.workspace.webhookSigningSecret,
         previousSigningSecret: this.#resolvePreviousSecret(delivery.workspace),
       },

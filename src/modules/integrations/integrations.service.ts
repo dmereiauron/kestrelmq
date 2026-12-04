@@ -9,12 +9,14 @@ import { CryptoService } from '../../common/crypto/crypto.service.js';
 import { CircuitBreakerService } from './circuit-breaker.service.js';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import {
+  parseSafeUrlShape,
   SsrfGuard,
   SsrfResolutionError,
   SsrfViolationError,
 } from '../../common/security/ssrf-guard.js';
 import { IntegrationProvider as IntegrationProviderValue } from '../../generated/prisma/enums.js';
 import type { IntegrationChannel, IntegrationProvider } from '../../generated/prisma/enums.js';
+import { isTunnelSentinelHostname } from '../tunnel/tunnel.constants.js';
 import {
   ProviderConfigurationError,
   ProviderDeliveryError,
@@ -132,6 +134,10 @@ export class IntegrationsService {
       return;
     }
     try {
+      const parsed = parseSafeUrlShape(String(target));
+      if (isWebhook && isTunnelSentinelHostname(parsed.hostname)) {
+        return;
+      }
       await this.#ssrfGuard.resolveAndValidate(String(target), workspaceId);
     } catch (error: unknown) {
       if (error instanceof SsrfViolationError || error instanceof SsrfResolutionError) {

@@ -10,6 +10,7 @@ coverage
 !.env.example
 .agent
 test
+packages
 *.log
 npm-debug.log*
 .DS_Store

@@ -1,14 +1,18 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { CryptoService } from '../../../common/crypto/crypto.service.js';
 import { PinnedHttpClient, type PinnedHttpResponse } from '../../../common/security/pinned-http.client.js';
 import {
+  parseSafeUrlShape,
   SsrfGuard,
   SsrfResolutionError,
   SsrfViolationError,
   type ValidatedTarget,
 } from '../../../common/security/ssrf-guard.js';
 import { IntegrationChannel, IntegrationProvider } from '../../../generated/prisma/enums.js';
+import { isTunnelSentinelHostname } from '../../tunnel/tunnel.constants.js';
+import { TunnelService } from '../../tunnel/tunnel.service.js';
 import {
   isRetryableStatusCode,
   ProviderConfigurationError,
@@ -35,6 +39,7 @@ const RESERVED_HEADER_NAMES: ReadonlySet<string> = new Set([
   'x-kestrelmq-signature',
   'x-kestrelmq-delivery-id',
   'x-kestrelmq-event-id',
+  'x-kestrelmq-event',
 ]);
 
 function isValidHttpUrl(candidate: string): boolean {
@@ -54,12 +59,19 @@ export class WebhookAdapter extends NotificationProvider {
   readonly #cryptoService: CryptoService;
   readonly #ssrfGuard: SsrfGuard;
   readonly #httpClient: PinnedHttpClient;
+  readonly #tunnelService?: TunnelService;
 
-  constructor(cryptoService: CryptoService, ssrfGuard: SsrfGuard, httpClient: PinnedHttpClient) {
+  constructor(
+    cryptoService: CryptoService,
+    ssrfGuard: SsrfGuard,
+    httpClient: PinnedHttpClient,
+    @Optional() tunnelService?: TunnelService,
+  ) {
     super();
     this.#cryptoService = cryptoService;
     this.#ssrfGuard = ssrfGuard;
     this.#httpClient = httpClient;
+    this.#tunnelService = tunnelService;
   }
 
   override async send(request: ProviderSendRequest): Promise<ProviderSendResult> {
@@ -113,6 +125,9 @@ export class WebhookAdapter extends NotificationProvider {
     if (request.metadata?.eventId) {
       headers['X-KestrelMQ-Event-Id'] = request.metadata.eventId;
     }
+    if (request.metadata?.eventName) {
+      headers['X-KestrelMQ-Event'] = request.metadata.eventName;
+    }
 
     request.metadata?.onSigned?.({
       headers: {
@@ -123,6 +138,49 @@ export class WebhookAdapter extends NotificationProvider {
     });
 
     const startedAt = performance.now();
+
+    if (this.#isSentinelTunnelTarget(targetUrl)) {
+      const workspaceId = request.metadata?.workspaceId;
+      if (!workspaceId) {
+        throw new ProviderConfigurationError(
+          this.provider,
+          'workspaceId is required for local tunnel delivery',
+        );
+      }
+      if (!this.#tunnelService) {
+        throw new ProviderDeliveryError({
+          provider: this.provider,
+          message: 'Local tunnel dispatcher is not available',
+          retryable: true,
+          statusCode: null,
+          responseBody: null,
+          durationMs: Math.round(performance.now() - startedAt),
+        });
+      }
+
+      const normalizedHeaders: Record<string, string> = {};
+      for (const [key, value] of Object.entries(headers)) {
+        normalizedHeaders[key.toLowerCase()] = value;
+      }
+
+      const tunnelResult = await this.#tunnelService.dispatch({
+        workspaceId,
+        deliveryId: request.metadata?.deliveryId ?? randomUUID(),
+        eventId: request.metadata?.eventId ?? randomUUID(),
+        eventName: request.metadata?.eventName ?? 'kestrelmq.integration.test',
+        direction: request.metadata?.direction === 'INBOUND' ? 'INBOUND' : 'OUTBOUND',
+        headers: normalizedHeaders,
+        rawBody,
+        timeoutMs: DEFAULT_PROVIDER_TIMEOUT_MS,
+      });
+
+      return {
+        provider: this.provider,
+        statusCode: tunnelResult.statusCode,
+        responseBody: tunnelResult.responseBody,
+        durationMs: tunnelResult.durationMs,
+      };
+    }
 
     const validatedTarget = await this.#validateTarget(targetUrl, startedAt, request.metadata?.workspaceId);
 
@@ -172,6 +230,35 @@ export class WebhookAdapter extends NotificationProvider {
       responseBody,
       durationMs,
     };
+  }
+
+  #isSentinelTunnelTarget(targetUrl: string): boolean {
+    let parsed: URL;
+    try {
+      parsed = new URL(targetUrl);
+    } catch {
+      return false;
+    }
+    if (!isTunnelSentinelHostname(parsed.hostname)) {
+      return false;
+    }
+    try {
+      parseSafeUrlShape(targetUrl);
+    } catch (error: unknown) {
+      if (error instanceof SsrfViolationError) {
+        throw new ProviderSsrfBlockedError(
+          this.provider,
+          `Webhook target blocked: ${error.message}`,
+          {
+            reason: error.reason,
+            hostname: error.hostname,
+            blockedAddress: error.blockedAddress,
+          },
+        );
+      }
+      throw error;
+    }
+    return true;
   }
 
   async #validateTarget(

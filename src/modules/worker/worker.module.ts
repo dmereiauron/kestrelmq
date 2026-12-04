@@ -13,6 +13,7 @@ import { IntegrationsModule } from '../integrations/integrations.module.js';
 import { ProvidersModule } from '../providers/providers.module.js';
 import { RulesModule } from '../rules/rules.module.js';
 import { TemplatesModule } from '../templates/templates.module.js';
+import { TunnelCoreModule } from '../tunnel/tunnel.module.js';
 import { UsageReporterModule } from '../usage-reporter/usage-reporter.module.js';
 import { DeliveryProcessor } from './delivery.processor.js';
 import { OutboxSweeperProcessor } from './outbox-sweeper.processor.js';
@@ -37,6 +38,7 @@ import { RetentionProcessor } from './retention.processor.js';
     IntegrationsModule,
     TemplatesModule,
     RulesModule,
+    TunnelCoreModule,
     UsageReporterModule,
     AlertsModule,
   ],

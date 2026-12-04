@@ -518,4 +518,127 @@ describe('IngestionService & EventsController', () => {
     const errors = await validate(invalidDto);
     expect(errors.length).toBeGreaterThanOrEqual(3);
   });
+
+  it('creates an ephemeral tunnel delivery (routingRuleId=null, integrationId=null) when workspace has an active tunnel session, unless a matched webhook rule already targets tunnel.kestrelmq.local', async () => {
+    const workspaceId = randomUUID();
+    const eventId = randomUUID();
+    const tunnelDeliveryId = randomUUID();
+    const hasActiveSessionMock = vi.fn().mockResolvedValue(true);
+
+    const tunnelAwareService = new IngestionService(
+      {
+        $transaction: transactionMock,
+        event: { findFirst: eventFindFirstMock },
+      } as unknown as PrismaService,
+      {
+        setNxEx: setNxExMock,
+        setEx: setExMock,
+        get: getMock,
+        compareAndDel: compareAndDelMock,
+      } as unknown as RedisService,
+      { validatePayload: validatePayloadMock } as unknown as EventSchemasService,
+      rulesService,
+      { addBulk: addBulkMock } as unknown as Queue<DeliveryJobPayload, unknown, string>,
+      { assertNotSuspended: assertNotSuspendedMock } as unknown as WorkspaceStateService,
+      { assertCapacity: assertCapacityMock } as unknown as QueueBackpressureService,
+      { hasActiveSession: hasActiveSessionMock } as never,
+    );
+
+    // Case 1: Zero routing rules, active tunnel -> creates 1 ephemeral tunnel delivery
+    findMatchingRulesMock.mockResolvedValueOnce([]);
+    eventCreateMock.mockResolvedValueOnce({
+      id: eventId,
+      workspaceId,
+      idempotencyKey: null,
+      eventName: 'order.created',
+      recipient: {},
+      payload: { orderId: 'ord_tunnel_1' },
+      scheduledFor: null,
+      schemaWarnings: null,
+      direction: EventDirection.OUTBOUND,
+      inboundSourceId: null,
+      createdAt: new Date(),
+    });
+    deliveryCreateMock.mockResolvedValueOnce({
+      id: tunnelDeliveryId,
+      routingRuleId: null,
+      integrationId: null,
+      status: DeliveryStatus.PENDING,
+      maxAttempts: 5,
+    });
+
+    const res1 = await tunnelAwareService.ingestEvent(workspaceId, {
+      event: 'order.created',
+      payload: { orderId: 'ord_tunnel_1' },
+    });
+
+    expect(res1.deliveryIds).toEqual([tunnelDeliveryId]);
+    expect(res1.deliveries[0]).toMatchObject({
+      id: tunnelDeliveryId,
+      routingRuleId: null,
+      integrationId: null,
+      status: DeliveryStatus.PENDING,
+    });
+    expect(deliveryCreateMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          workspaceId,
+          eventId,
+          routingRuleId: null,
+          integrationId: null,
+        }),
+      }),
+    );
+
+    // Case 2: Matched CUSTOM_WEBHOOK rule already overrides target to tunnel.kestrelmq.local -> no duplicate catch-all
+    deliveryCreateMock.mockClear();
+    addBulkMock.mockClear();
+    const explicitRuleId = randomUUID();
+    const explicitIntId = randomUUID();
+    const explicitDelId = randomUUID();
+    findMatchingRulesMock.mockResolvedValueOnce([
+      {
+        ...ruleFixture(),
+        id: explicitRuleId,
+        workspaceId,
+        eventName: 'order.created',
+        integrationId: explicitIntId,
+        targetOverride: 'https://tunnel.kestrelmq.local/hooks',
+        integration: {
+          id: explicitIntId,
+          channel: IntegrationChannel.WEBHOOK,
+          provider: IntegrationProvider.CUSTOM_WEBHOOK,
+          isActive: true,
+        },
+      },
+    ]);
+    eventCreateMock.mockResolvedValueOnce({
+      id: randomUUID(),
+      workspaceId,
+      idempotencyKey: null,
+      eventName: 'order.created',
+      recipient: {},
+      payload: { orderId: 'ord_tunnel_2' },
+      scheduledFor: null,
+      schemaWarnings: null,
+      direction: EventDirection.OUTBOUND,
+      inboundSourceId: null,
+      createdAt: new Date(),
+    });
+    deliveryCreateMock.mockResolvedValueOnce({
+      id: explicitDelId,
+      routingRuleId: explicitRuleId,
+      integrationId: explicitIntId,
+      status: DeliveryStatus.PENDING,
+      maxAttempts: 5,
+    });
+
+    const res2 = await tunnelAwareService.ingestEvent(workspaceId, {
+      event: 'order.created',
+      payload: { orderId: 'ord_tunnel_2' },
+    });
+
+    expect(res2.deliveryIds).toEqual([explicitDelId]);
+    expect(deliveryCreateMock).toHaveBeenCalledTimes(1);
+  });
 });

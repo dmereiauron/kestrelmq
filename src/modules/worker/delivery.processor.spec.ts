@@ -1,3 +1,4 @@
+import { tunnelDeliveryId } from '../tunnel/tunnel.constants.js';
 import { DelayedError, type Job, type Queue, UnrecoverableError } from 'bullmq';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Logger } from '@nestjs/common';
@@ -351,6 +352,7 @@ describe('DeliveryProcessor (@Processor("deliveries"))', () => {
         eventId,
         eventName: 'github.push',
         deliveryId,
+        direction: EventDirection.INBOUND,
         workspaceId,
         onSigned: expect.any(Function),
         workspaceSigningSecret: signingSecret,
@@ -1091,6 +1093,68 @@ describe('DeliveryProcessor (@Processor("deliveries"))', () => {
         'slot-failure',
       );
     });
+  });
+
+  it('dispatches ephemeral outbound tunnel deliveries (integration=null, routingRule=null) via tunnel.kestrelmq.local without touching CircuitBreakerService', async () => {
+    const workspaceId = randomUUID();
+    const eventId = randomUUID();
+    const deliveryId = tunnelDeliveryId(eventId);
+    const signingSecret = randomBytes(24).toString('hex');
+
+    deliveryFindUniqueMock.mockResolvedValueOnce({
+      id: deliveryId,
+      workspaceId,
+      eventId,
+      status: DeliveryStatus.PENDING,
+      attemptCount: 0,
+      maxAttempts: 5,
+      workspace: {
+        webhookSigningSecret: signingSecret,
+        previousSigningSecretEncrypted: null,
+        previousSigningSecretExpiresAt: null,
+        alertWebhookUrl: null,
+        dlqAlertsEnabled: false,
+      },
+      event: {
+        id: eventId,
+        eventName: 'order.created',
+        direction: EventDirection.OUTBOUND,
+        recipient: {},
+        payload: { orderId: 'ORD-TUNNEL-1' },
+        inboundSource: null,
+      },
+      routingRule: null,
+      integration: null,
+    });
+
+    providerSendMock.mockResolvedValueOnce({
+      provider: IntegrationProvider.CUSTOM_WEBHOOK,
+      statusCode: 200,
+      responseBody: '{"ok":true}',
+      durationMs: 9,
+    });
+
+    await processor.process(makeJob({ deliveryId, workspaceId, eventId }));
+
+    expect(acquireConcurrencyMock).not.toHaveBeenCalled();
+    expect(providerSendMock).toHaveBeenCalledWith({
+      credentials: { url: 'https://tunnel.kestrelmq.local/' },
+      target: 'https://tunnel.kestrelmq.local/',
+      content: { body: '{"orderId":"ORD-TUNNEL-1"}' },
+      metadata: {
+        workspaceId,
+        onSigned: expect.any(Function),
+        eventId,
+        eventName: 'order.created',
+        deliveryId,
+        direction: EventDirection.OUTBOUND,
+        workspaceSigningSecret: signingSecret,
+        previousSigningSecret: undefined,
+      },
+    });
+    expect(breakerResetMock).not.toHaveBeenCalled();
+    expect(breakerFailureMock).not.toHaveBeenCalled();
+    expect(recordUsageMock).toHaveBeenCalledWith(workspaceId);
   });
 });
 
