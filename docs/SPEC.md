@@ -87,6 +87,19 @@ Consecutive terminal, `5xx` and timeout/network delivery failures per outbound i
 4. If `is_paused = true` on the source, the delivery is stored with status `PAUSED` until `POST /v1/inbound-sources/:id/resume` is invoked, after which workers drain buffered deliveries smoothly according to `max_rate_per_sec` (BullMQ rate limiter).
 5. API immediately responds `200 OK` to the upstream provider.
 
+### 3.6. Local Development Tunnel (`/v1/tunnel`, `kestrelmq listen`)
+
+```bash
+KESTREL_API_KEY=kmq_live_... kestrelmq listen --forward http://localhost:3000/webhooks [--url <api_base_url>]
+```
+
+The Rust CLI (`packages/cli`) opens a WebSocket to `/v1/tunnel`, authenticating with `Authorization: Bearer` or `X-API-Key` (never a query parameter). Upgrades are rejected with `401` (invalid or revoked key), `402` (suspended workspace) or `429` (more than 5 sessions per workspace). Revocation closes a live session with `4001`, suspension with `4002`, at the next 15s heartbeat.
+
+- **Frames (JSON text):** server `connected` and `event` (`requestId`, `deliveryId`, `eventId`, `eventName`, `direction`, `method`, `headers`, `rawBody`); client `response` (`requestId`, `statusCode | null`, `responseBody`, `error`, `durationMs`).
+- **Bridge:** the worker publishes to `tunnel:session:<sessionId>` and receives replies on `tunnel:worker:<instanceId>`; live sessions are tracked in `tunnel:sessions:<workspaceId>`. The newest session receives each delivery.
+- **Routing:** while a session is active, `POST /v1/events` adds one ephemeral delivery (`integrationId` and `routingRuleId` are `null`) unless a matched webhook rule already targets the tunnel. That delivery's `id` is derived from the event id, which is how the worker tells it apart from a delivery whose integration was deleted (still `FAILED`). `CUSTOM_WEBHOOK` integrations and inbound `targetUrl`s may use `http(s)://tunnel.kestrelmq.local`.
+- **Outcomes:** `2xx` is `DELIVERED`; `408`, `429`, `5xx`, no session, timeout (10s) or unreachable local target retry; other statuses fail immediately. Redirects are not followed.
+
 ---
 
 ## 4. Database Design (PostgreSQL)
@@ -307,6 +320,7 @@ Consecutive terminal, `5xx` and timeout/network delivery failures per outbound i
 | `POST` | `/v1/inbound-sources/:id/pause` | Access JWT (`OWNER, ADMIN`) | Pause forwarding (deployment buffer mode) | `200, 404` |
 | `POST` | `/v1/inbound-sources/:id/resume` | Access JWT (`OWNER, ADMIN`) | Resume forwarding buffered webhooks | `200, 404` |
 | `POST` | `/v1/inbound/:sourceSlug` | Public (HMAC) | Public inbound webhook receiver (spike-safe buffering) | `200, 401, 404` |
+| `GET` (WebSocket upgrade) | `/v1/tunnel` | API Key | Local development tunnel (see 3.6) | `101, 401, 402, 429` |
 | `POST / GET / DELETE` | `/mcp` | API Key | Model Context Protocol (MCP) Streamable HTTP endpoint (stateless; `GET`/`DELETE` → `405`) | `200, 202, 400, 401, 405, 429` |
 
 ---

@@ -1,4 +1,8 @@
-import type { IntegrationChannel, IntegrationProvider } from '../../../generated/prisma/enums.js';
+import type {
+  EventDirection,
+  IntegrationChannel,
+  IntegrationProvider,
+} from '../../../generated/prisma/enums.js';
 import type { ProviderCredentials } from '../schemas/provider-credentials.schema.js';
 
 export const DEFAULT_PROVIDER_TIMEOUT_MS = 10_000 as const;
@@ -21,6 +25,7 @@ export interface ProviderSendMetadata {
   readonly eventId?: string;
   readonly eventName?: string;
   readonly deliveryId?: string;
+  readonly direction?: EventDirection;
   /** Owning tenant; scopes the sandbox sink SSRF exemption. */
   readonly workspaceId?: string;
   /** Called with the signature headers and exact body of a signed webhook, before it is sent. */

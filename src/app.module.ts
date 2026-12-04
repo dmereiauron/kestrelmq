@@ -31,6 +31,7 @@ import { SandboxModule } from './modules/sandbox/sandbox.module.js';
 import { RulesModule } from './modules/rules/rules.module.js';
 import { EventSchemasModule } from './modules/schemas/event-schemas.module.js';
 import { TemplatesModule } from './modules/templates/templates.module.js';
+import { TunnelModule } from './modules/tunnel/tunnel.module.js';
 import { WorkspacesModule } from './modules/workspaces/workspaces.module.js';
 
 @Module({
@@ -59,6 +60,7 @@ import { WorkspacesModule } from './modules/workspaces/workspaces.module.js';
     AnalyticsModule,
     InboundModule,
     SandboxModule,
+    TunnelModule,
     KestrelMcpModule,
     InternalAdminModule,
   ],

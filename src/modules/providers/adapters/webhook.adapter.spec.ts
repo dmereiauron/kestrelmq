@@ -270,4 +270,90 @@ describe('WebhookAdapter', () => {
     ).rejects.toMatchObject({ name: 'ProviderDeliveryError', retryable: true, statusCode: null });
     expect(post).not.toHaveBeenCalled();
   });
+
+  it('attaches X-KestrelMQ-Event when eventName is present and dispatches tunnel.kestrelmq.local targets via TunnelService without opening an HTTP socket', async () => {
+    const tunnelDispatch = vi.fn().mockResolvedValueOnce({
+      statusCode: 200,
+      responseBody: '{"local":true}',
+      durationMs: 11,
+    });
+
+    const tunnelAdapter = new WebhookAdapter(
+      cryptoService,
+      { resolveAndValidate } as unknown as SsrfGuard,
+      { post } as unknown as PinnedHttpClient,
+      { dispatch: tunnelDispatch } as never,
+    );
+
+    const workspaceId = '11111111-1111-4111-8111-111111111111';
+    const deliveryId = '22222222-2222-4222-8222-222222222222';
+    const eventId = '33333333-3333-4333-8333-333333333333';
+    const rawBody = '{"orderId":"ord_local","nested":{"amount":42}}';
+
+    const result = await tunnelAdapter.send({
+      credentials: {
+        url: 'https://tunnel.kestrelmq.local/webhooks',
+        headers: {
+          'X-App-Env': 'dev',
+          'x-kestrelmq-event': 'spoofed.event',
+        },
+      },
+      content: { body: rawBody },
+      metadata: {
+        workspaceId,
+        deliveryId,
+        eventId,
+        eventName: 'order.created',
+        direction: 'OUTBOUND',
+        workspaceSigningSecret,
+      },
+    });
+
+    expect(resolveAndValidate).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+    expect(tunnelDispatch).toHaveBeenCalledOnce();
+
+    const dispatched = tunnelDispatch.mock.calls[0]![0] as {
+      workspaceId: string;
+      deliveryId: string;
+      eventId: string;
+      eventName: string;
+      direction: string;
+      headers: Record<string, string>;
+      rawBody: string;
+    };
+    expect(dispatched.workspaceId).toBe(workspaceId);
+    expect(dispatched.deliveryId).toBe(deliveryId);
+    expect(dispatched.eventId).toBe(eventId);
+    expect(dispatched.eventName).toBe('order.created');
+    expect(dispatched.direction).toBe('OUTBOUND');
+    expect(dispatched.rawBody).toBe(rawBody);
+    expect(dispatched.headers['x-app-env']).toBe('dev');
+    expect(dispatched.headers['x-kestrelmq-event']).toBe('order.created');
+    expect(dispatched.headers['x-kestrelmq-delivery-id']).toBe(deliveryId);
+    expect(dispatched.headers['x-kestrelmq-event-id']).toBe(eventId);
+    expect(
+      cryptoService.verifyWebhookSignature(
+        rawBody,
+        dispatched.headers['x-kestrelmq-signature']!,
+        dispatched.headers['x-kestrelmq-timestamp']!,
+        workspaceSigningSecret,
+      ),
+    ).toBe(true);
+    expect(result).toEqual({
+      provider: IntegrationProvider.CUSTOM_WEBHOOK,
+      statusCode: 200,
+      responseBody: '{"local":true}',
+      durationMs: 11,
+    });
+
+    // Embedded credentials on tunnel.kestrelmq.local still fail terminally as ProviderSsrfBlockedError
+    await expect(
+      tunnelAdapter.send({
+        credentials: { url: 'https://user:pass@tunnel.kestrelmq.local/webhooks' },
+        content: { body: '{}' },
+        metadata: { workspaceId, workspaceSigningSecret },
+      }),
+    ).rejects.toBeInstanceOf(ProviderSsrfBlockedError);
+  });
 });

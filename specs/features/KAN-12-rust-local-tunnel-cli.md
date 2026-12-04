@@ -171,6 +171,8 @@ Developing and debugging KestrelMQ webhook consumers locally currently requires 
 
 ## Edge Cases
 
+- **Orphaned Deliveries:** The ephemeral delivery's `id` is derived from `eventId` (`tunnelDeliveryId`). Only that row is sent to the tunnel; any other delivery with `integration === null && routingRule === null` (deleted integration) still fails terminally.
+
 - **CLI Reconnect & Exponential Backoff:** On network drop, missed `Pong`, or `5xx` handshake error, the CLI reconnects using exponential backoff (`500ms` base, `2x` factor, max `30s`, `±20%` jitter). On `401 Unauthorized` or `402 Payment Required`, the CLI exits non-zero immediately with a clear error message instead of hammering Core with a rejected API key.
 - **Mid-Session Key Revocation or Workspace Suspension:** On every `15_000`ms heartbeat tick, `TunnelGateway` checks the cached/DB API key validity (`apikey:<keyHash>` is purged immediately on `ApiKeysService.revoke`/`delete`) and `WorkspaceStateService.assertNotSuspended`. Revoked or suspended sessions are closed immediately (`4001` / `4002`) and evicted from `tunnel:sessions:<workspaceId>`.
 - **Graceful Shutdown (`SIGINT` / `SIGTERM`):** Both the Rust CLI (`tokio::signal`) and `TunnelGateway` (`OnApplicationShutdown`) stop accepting new work, send a clean WebSocket `Close` frame (`1000` / `1001`), remove `sessionId` from `tunnel:sessions:<workspaceId>`, and close Redis duplicate subscribers cleanly.

@@ -104,7 +104,12 @@ function toPrismaJsonObject(value: Record<string, unknown>): Prisma.InputJsonObj
 function isValidHttpUrl(candidate: string): boolean {
   try {
     const parsed = new URL(candidate);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      parsed.hostname.length > 0 &&
+      parsed.username.length === 0 &&
+      parsed.password.length === 0
+    );
   } catch {
     return false;
   }

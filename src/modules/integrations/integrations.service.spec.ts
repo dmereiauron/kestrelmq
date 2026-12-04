@@ -568,4 +568,43 @@ describe('IntegrationsService & IntegrationsController', () => {
       ).length,
     ).toBeGreaterThan(0);
   });
+
+  it('allows http(s)://tunnel.kestrelmq.local on CUSTOM_WEBHOOK without DNS lookup, while rejecting embedded credentials with 422', async () => {
+    const workspaceId = randomUUID();
+    const integrationId = randomUUID();
+
+    ssrfResolveMock.mockClear();
+    integrationCreateMock.mockResolvedValueOnce({
+      id: integrationId,
+      workspaceId,
+      name: 'Local Tunnel Hook',
+      channel: IntegrationChannel.WEBHOOK,
+      provider: IntegrationProvider.CUSTOM_WEBHOOK,
+      isActive: true,
+      maxConcurrency: 5,
+      pausedAt: null,
+      pausedReason: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const created = await service.createIntegration(workspaceId, {
+      name: 'Local Tunnel Hook',
+      channel: IntegrationChannel.WEBHOOK,
+      provider: IntegrationProvider.CUSTOM_WEBHOOK,
+      credentials: { url: 'https://tunnel.kestrelmq.local/webhooks' },
+    });
+
+    expect(created.id).toBe(integrationId);
+    expect(ssrfResolveMock).not.toHaveBeenCalled();
+
+    await expect(
+      service.createIntegration(workspaceId, {
+        name: 'Credentialed Tunnel Hook',
+        channel: IntegrationChannel.WEBHOOK,
+        provider: IntegrationProvider.CUSTOM_WEBHOOK,
+        credentials: { url: 'https://user:secret@tunnel.kestrelmq.local/webhooks' },
+      }),
+    ).rejects.toBeInstanceOf(UnprocessableEntityException);
+  });
 });

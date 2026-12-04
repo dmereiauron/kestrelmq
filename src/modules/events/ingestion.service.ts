@@ -2,6 +2,7 @@ import { InjectQueue } from '@nestjs/bullmq';
 import { BadRequestException, ConflictException, Injectable, Optional } from '@nestjs/common';
 import type { Queue } from 'bullmq';
 import { randomUUID } from 'node:crypto';
+import { CryptoService } from '../../common/crypto/crypto.service.js';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import { QueueBackpressureService } from '../../common/queue/queue-backpressure.service.js';
 import {
@@ -14,13 +15,22 @@ import {
 import { RedisService } from '../../common/redis/redis.service.js';
 import { WorkspaceStateService } from '../../common/workspace/workspace-state.service.js';
 import type { Prisma } from '../../generated/prisma/client.js';
-import { DeliveryStatus, EventDirection, type TriggerSource } from '../../generated/prisma/enums.js';
+import {
+  DeliveryStatus,
+  EventDirection,
+  IntegrationProvider,
+  type TriggerSource,
+} from '../../generated/prisma/enums.js';
+import { parseWebhookCredentials } from '../providers/schemas/provider-credentials.schema.js';
 import {
   type EvaluableRule,
+  type EvaluatedRuleMatch,
   type MatchedRoutingRuleRecord,
   RulesService,
 } from '../rules/rules.service.js';
 import { EventSchemasService } from '../schemas/event-schemas.service.js';
+import { isTunnelSentinelUrl, tunnelDeliveryId } from '../tunnel/tunnel.constants.js';
+import { TunnelService } from '../tunnel/tunnel.service.js';
 import type { IngestEventDto } from './dto/ingest-event.dto.js';
 
 export const EVENT_IDEMPOTENCY_TTL_SEC = 86_400;
@@ -124,6 +134,8 @@ export class IngestionService {
   readonly #deliveriesQueue: Queue<DeliveryJobPayload, unknown, string>;
   readonly #workspaceState: WorkspaceStateService;
   readonly #queueBackpressure?: QueueBackpressureService;
+  readonly #tunnelService?: TunnelService;
+  readonly #cryptoService?: CryptoService;
 
   constructor(
     prismaService: PrismaService,
@@ -133,6 +145,8 @@ export class IngestionService {
     @InjectQueue(DELIVERIES_QUEUE) deliveriesQueue: Queue<DeliveryJobPayload, unknown, string>,
     workspaceState: WorkspaceStateService,
     @Optional() queueBackpressure?: QueueBackpressureService,
+    @Optional() tunnelService?: TunnelService,
+    @Optional() cryptoService?: CryptoService,
   ) {
     this.#prismaService = prismaService;
     this.#redisService = redisService;
@@ -141,6 +155,8 @@ export class IngestionService {
     this.#deliveriesQueue = deliveriesQueue;
     this.#workspaceState = workspaceState;
     this.#queueBackpressure = queueBackpressure;
+    this.#tunnelService = tunnelService;
+    this.#cryptoService = cryptoService;
   }
 
   async ingestEvent(
@@ -208,6 +224,11 @@ export class IngestionService {
         recipient: dto.recipient,
       });
 
+      const shouldEnqueueEphemeralTunnel = await this.#shouldCreateEphemeralTunnelDelivery(
+        workspaceId,
+        matchedRules,
+      );
+
       const initialStatus = isDelayed ? DeliveryStatus.SCHEDULED : DeliveryStatus.PENDING;
       const schemaWarningsJson =
         validation.warnings !== null && validation.warnings.length > 0
@@ -257,6 +278,29 @@ export class IngestionService {
             },
           });
           createdDeliveries.push(delivery);
+        }
+
+        if (shouldEnqueueEphemeralTunnel) {
+          const tunnelDelivery = await tx.delivery.create({
+            data: {
+              id: tunnelDeliveryId(createdEvent.id),
+              workspaceId,
+              eventId: createdEvent.id,
+              routingRuleId: null,
+              integrationId: null,
+              status: initialStatus,
+              triggeredBy,
+              maxAttempts: DEFAULT_DELIVERY_MAX_ATTEMPTS,
+            },
+            select: {
+              id: true,
+              routingRuleId: true,
+              integrationId: true,
+              status: true,
+              maxAttempts: true,
+            },
+          });
+          createdDeliveries.push(tunnelDelivery);
         }
 
         return {
@@ -438,6 +482,75 @@ export class IngestionService {
     }
 
     return this.#formatResponse(existing, existing.deliveries, true);
+  }
+
+  async #shouldCreateEphemeralTunnelDelivery(
+    workspaceId: string,
+    matchedRules: readonly EvaluatedRuleMatch<EvaluableMatchedRule>[],
+  ): Promise<boolean> {
+    if (!this.#tunnelService) {
+      return false;
+    }
+
+    const activeTunnel = await this.#tunnelService.hasActiveSession(workspaceId);
+    if (!activeTunnel) {
+      return false;
+    }
+
+    const webhookMatches = matchedRules.filter(
+      (match) => match.rule.record.integration.provider === IntegrationProvider.CUSTOM_WEBHOOK,
+    );
+
+    for (const match of webhookMatches) {
+      if (match.resolvedTarget && isTunnelSentinelUrl(match.resolvedTarget)) {
+        return false;
+      }
+    }
+
+    const integrationIdsWithoutOverride = [
+      ...new Set(
+        webhookMatches
+          .filter((match) => !match.resolvedTarget)
+          .map((match) => match.rule.record.integrationId),
+      ),
+    ];
+
+    if (
+      integrationIdsWithoutOverride.length > 0 &&
+      this.#cryptoService &&
+      this.#prismaService.integration?.findMany
+    ) {
+      const records = await this.#prismaService.integration.findMany({
+        where: {
+          workspaceId,
+          id: { in: integrationIdsWithoutOverride },
+          provider: IntegrationProvider.CUSTOM_WEBHOOK,
+        },
+        select: {
+          encryptedCredentials: true,
+          iv: true,
+          authTag: true,
+        },
+      });
+
+      for (const record of records) {
+        try {
+          const decrypted = this.#cryptoService.decryptDetached({
+            ciphertext: record.encryptedCredentials,
+            iv: record.iv,
+            authTag: record.authTag,
+          });
+          const credentials = parseWebhookCredentials(JSON.parse(decrypted));
+          if (isTunnelSentinelUrl(credentials.url)) {
+            return false;
+          }
+        } catch {
+          // Ignore malformed integration credentials during catch-all dedupe check.
+        }
+      }
+    }
+
+    return true;
   }
 
   #formatResponse(
