@@ -9,7 +9,7 @@ import {
   KESTREL_BACKOFF_TYPE,
 } from '../../common/queue/queue.constants.js';
 import { maskSensitiveData } from '../../common/utils/mask-sensitive.util.js';
-import type { Prisma } from '../../generated/prisma/client.js';
+import { Prisma } from '../../generated/prisma/client.js';
 import {
   DeliveryStatus,
   EventDirection,
@@ -155,13 +155,37 @@ export class DeliveriesService {
     const decodedCursor = query.cursor !== undefined ? decodeDeliveryCursor(query.cursor) : null;
     const trimmedEventName = query.eventName?.trim();
 
+    let searchIds: string[] | undefined;
+    if (query.q !== undefined) {
+      const term = query.q;
+      const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(term);
+      const matches = await this.#prismaService.$queryRaw<{ id: string }[]>(Prisma.sql`
+        SELECT d.id FROM deliveries d JOIN events e ON e.id = d.event_id
+        WHERE d.workspace_id = ${workspaceId}::uuid AND e.workspace_id = ${workspaceId}::uuid
+          AND (
+            strpos(lower(e.event_name), lower(${term})) > 0
+            OR e.idempotency_key = ${term}
+            OR ${uuid ? Prisma.sql`(e.id = ${term}::uuid OR d.id = ${term}::uuid)` : Prisma.sql`FALSE`}
+            OR lower(d.status::text) = lower(${term})
+            OR (jsonb_typeof(e.payload) = 'object' AND e.payload ? ${term})
+          )
+          ${query.status !== undefined ? Prisma.sql`AND d.status::text = ${query.status}` : Prisma.empty}
+          ${query.integrationId !== undefined ? Prisma.sql`AND d.integration_id = ${query.integrationId}::uuid` : Prisma.empty}
+          ${trimmedEventName ? Prisma.sql`AND e.event_name = ${trimmedEventName}` : Prisma.empty}
+          ${decodedCursor ? Prisma.sql`AND (d.created_at < ${decodedCursor.createdAt} OR (d.created_at = ${decodedCursor.createdAt} AND d.id < ${decodedCursor.id}::uuid))` : Prisma.empty}
+        ORDER BY d.created_at DESC, d.id DESC LIMIT ${effectiveLimit + 1}
+      `);
+      searchIds = matches.map(({ id }) => id);
+    }
+
     const rows = await this.#prismaService.delivery.findMany({
       where: {
         workspaceId,
+        ...(searchIds !== undefined ? { id: { in: searchIds }, event: { workspaceId } } : {}),
         ...(query.status !== undefined ? { status: query.status } : {}),
         ...(query.integrationId !== undefined ? { integrationId: query.integrationId } : {}),
         ...(trimmedEventName && trimmedEventName.length > 0
-          ? { event: { eventName: trimmedEventName } }
+          ? { event: { eventName: trimmedEventName, ...(searchIds !== undefined ? { workspaceId } : {}) } }
           : {}),
         ...(decodedCursor !== null
           ? {

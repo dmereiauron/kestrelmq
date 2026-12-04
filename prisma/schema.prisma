@@ -255,6 +255,7 @@ model Event {
   deliveries    Delivery[]
 
   @@unique([workspaceId, idempotencyKey], where: { idempotencyKey: { not: null } })
+  @@index([payload(ops: JsonbOps)], type: Gin, map: "events_payload_search_gin_idx")
   @@map("events")
 }
 

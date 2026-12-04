@@ -12,7 +12,8 @@ import type { Response } from 'express';
 import { performance } from 'node:perf_hooks';
 import { type Observable, tap } from 'rxjs';
 import type { AuthenticatedRequest } from '../interfaces/authenticated-request.interface.js';
-import { maskSensitiveData } from '../utils/mask-sensitive.util.js';
+import { isDeliverySearchUrl, redactSearchUrl } from '../utils/search-redaction.util.js';
+import { REDACTED_VALUE, maskSensitiveData } from '../utils/mask-sensitive.util.js';
 
 @Injectable()
 export class LoggingInterceptor implements NestInterceptor {
@@ -33,10 +34,13 @@ export class LoggingInterceptor implements NestInterceptor {
     const response = http.getResponse<Response>();
 
     const method = request.method;
-    const url = request.originalUrl || request.url;
+    const rawUrl = request.originalUrl || request.url;
+    const isSearch = isDeliverySearchUrl(rawUrl);
+    const url = redactSearchUrl(rawUrl);
     const requestId = request.requestId;
     const maskedHeaders = maskSensitiveData(request.headers, { maskPii: true });
-    const maskedQuery = maskSensitiveData(request.query, { maskPii: true });
+    const maskedQuery = maskSensitiveData(isSearch ? Object.fromEntries(Object.entries(request.query).map(([key, value]) =>
+      key === 'q' || key.startsWith('q[') ? ['q', REDACTED_VALUE] : [key, value])) : request.query, { maskPii: true });
     const maskedBody = maskSensitiveData(request.body, { maskPii: true });
 
     return next.handle().pipe(
@@ -72,7 +76,7 @@ export class LoggingInterceptor implements NestInterceptor {
               headers: maskedHeaders,
               query: maskedQuery,
               body: maskedBody,
-              error: maskSensitiveData(error, { maskPii: true }),
+              error: isSearch ? { message: 'Delivery search failed' } : maskSensitiveData(error, { maskPii: true }),
             }),
           );
         },

@@ -55,6 +55,7 @@ function buildDeliveryRow(
 }
 
 function createHarness() {
+  const queryRaw = vi.fn().mockResolvedValue([]);
   const findMany = vi.fn().mockResolvedValue([]);
   const findFirst = vi.fn().mockResolvedValue(null);
   const update = vi.fn();
@@ -65,6 +66,7 @@ function createHarness() {
 
   const service = new DeliveriesService(
     {
+      $queryRaw: queryRaw,
       delivery: {
         findMany,
         findFirst,
@@ -80,6 +82,7 @@ function createHarness() {
 
   return {
     service,
+    queryRaw,
     findMany,
     findFirst,
     update,
@@ -344,5 +347,46 @@ describe('DeliveriesService & cursor utilities', () => {
     await expect(service.cancelDelivery(WORKSPACE_ID, deliveryId)).rejects.toBeInstanceOf(
       NotFoundException,
     );
+  });
+});
+
+
+describe('Delivery search SQL', () => {
+  it.each(["%_\\' OR 1=1 --", '日本語', 'bad-uuid', 'PAUSED'])('binds literal %s and ANDs scope, filters and cursor before limiting', async (q) => {
+    const { service, queryRaw, findMany, add } = createHarness();
+    const id = '22222222-2222-4222-8222-222222222222';
+    const row = buildDeliveryRow(id, '2026-12-01T00:00:00.000Z');
+    queryRaw.mockResolvedValue([{ id }]);
+    findMany.mockResolvedValue([row]);
+    const result = await service.listDeliveries(WORKSPACE_ID, {
+      q, limit: 1, status: DeliveryStatus.PAUSED, eventName: 'order.paid', integrationId: id,
+      cursor: encodeDeliveryCursor({ id, createdAt: row.createdAt }),
+    });
+    const sql = queryRaw.mock.calls[0]?.[0] as { text: string; values: unknown[] };
+    expect(sql.text).not.toContain(q);
+    expect(sql.values.filter((v) => v === WORKSPACE_ID)).toHaveLength(2);
+    expect(sql.values).toContain(q);
+    expect(sql.text).toContain("jsonb_typeof(e.payload) = 'object'");
+    expect(sql.text).toContain('AND e.payload ?');
+    expect(sql.text).toContain('AND (d.created_at <');
+    expect(sql.text).toContain('ORDER BY d.created_at DESC, d.id DESC LIMIT');
+    expect(sql.text).not.toContain('OFFSET');
+    expect(sql.text).not.toContain('e.id = $');
+    expect(findMany.mock.calls[0]?.[0].where).toMatchObject({ workspaceId: WORKSPACE_ID, id: { in: [id] }, event: { workspaceId: WORKSPACE_ID } });
+    expect(result.data).toEqual([row]);
+    expect(result.data[0]?.event).not.toHaveProperty('payload');
+    expect(add).not.toHaveBeenCalled();
+  });
+
+  it('adds UUID comparisons only for valid UUID text and preserves hydrated keyset ordering', async () => {
+    const { service, queryRaw, findMany } = createHarness();
+    const id = '22222222-2222-4222-8222-222222222222';
+    queryRaw.mockResolvedValue([{ id }]);
+    findMany.mockResolvedValue([]);
+    await service.listDeliveries(WORKSPACE_ID, { q: id });
+    const sql = queryRaw.mock.calls[0]?.[0] as { text: string };
+    expect(sql.text).toContain('(e.id = $');
+    expect(findMany.mock.calls[0]?.[0].orderBy).toEqual([{ createdAt: 'desc' }, { id: 'desc' }]);
+    expect(findMany.mock.calls[0]?.[0].include.event.select).not.toHaveProperty('idempotencyKey');
   });
 });
