@@ -189,3 +189,4 @@ This section is updated by the AI Agent after every successful execution session
 3. Log significant architectural changes in the `Architecture Decision Log` table.
 
 - 2026-12-03 `feat/echo-sandbox-mcp-audit`: Echo Sandbox `ALL /v1/sandbox/sink/:workspaceId[/:mode]` with `signatureValid`, per-workspace SSRF exemption, MCP `routing-rules`/`integrations` resources, `triggeredBy` audit field (migration `20261203120000_add_triggered_by`), signed request kept per attempt.
+- 2026-12-04 `feat/KAN-4-idempotent-usage-batch-id`: usage batches persist in Redis `usage:inflight` and are replayed with the same `batchId` until HTTP 200/201; no API or schema changes.
