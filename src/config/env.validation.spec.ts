@@ -55,8 +55,42 @@ describe('validateEnv', () => {
     expect(parsed.JWT_REFRESH_TTL_SEC).toBe(604800);
     expect(parsed.RATE_LIMIT_WINDOW_MS).toBe(60_000);
     expect(parsed.RATE_LIMIT_MAX).toBe(3_000);
+    expect(parsed.AUTH_RATE_LIMIT_WINDOW_MS).toBe(60_000);
+    expect(parsed.AUTH_RATE_LIMIT_MAX).toBe(20);
+    expect(parsed.INBOUND_RATE_LIMIT_WINDOW_MS).toBe(60_000);
+    expect(parsed.INBOUND_RATE_LIMIT_MAX).toBe(600);
+    expect(parsed.TRUST_PROXY).toBe(false);
     expect(parsed.MAX_QUEUE_WAITING_JOBS).toBe(50_000);
     expect(parsed.RETENTION_DAYS).toBe(30);
+  });
+
+  it('coerces and validates AUTH_RATE_LIMIT_*, INBOUND_RATE_LIMIT_*, and TRUST_PROXY', () => {
+    const parsed = validateEnv(
+      buildValidEnv({
+        AUTH_RATE_LIMIT_WINDOW_MS: '30000',
+        AUTH_RATE_LIMIT_MAX: '10',
+        INBOUND_RATE_LIMIT_WINDOW_MS: '15000',
+        INBOUND_RATE_LIMIT_MAX: '250',
+        TRUST_PROXY: 'true',
+      }),
+    );
+
+    expect(parsed.AUTH_RATE_LIMIT_WINDOW_MS).toBe(30_000);
+    expect(parsed.AUTH_RATE_LIMIT_MAX).toBe(10);
+    expect(parsed.INBOUND_RATE_LIMIT_WINDOW_MS).toBe(15_000);
+    expect(parsed.INBOUND_RATE_LIMIT_MAX).toBe(250);
+    expect(parsed.TRUST_PROXY).toBe(true);
+
+    for (const key of [
+      'AUTH_RATE_LIMIT_WINDOW_MS',
+      'AUTH_RATE_LIMIT_MAX',
+      'INBOUND_RATE_LIMIT_WINDOW_MS',
+      'INBOUND_RATE_LIMIT_MAX',
+    ] as const) {
+      expect(() => validateEnv(buildValidEnv({ [key]: '0' }))).toThrow(new RegExp(key));
+      expect(() => validateEnv(buildValidEnv({ [key]: '-5' }))).toThrow(new RegExp(key));
+      expect(() => validateEnv(buildValidEnv({ [key]: '1.5' }))).toThrow(new RegExp(key));
+    }
   });
 
   it('coerces MAX_QUEUE_WAITING_JOBS and rejects non-positive values', () => {

@@ -26,7 +26,9 @@ import {
 } from '../../common/auth/cookies.js';
 import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
 import { Public } from '../../common/decorators/public.decorator.js';
+import { RateLimit } from '../../common/decorators/rate-limit.decorator.js';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
+import { RateLimitGuard } from '../../common/guards/rate-limit.guard.js';
 import type { AuthenticatedUser } from '../../common/interfaces/authenticated-request.interface.js';
 import { SWAGGER_BEARER_AUTH } from '../../common/swagger/api-workspace-header.decorator.js';
 import { ProblemDetailsDto } from '../../common/swagger/problem-details.dto.js';
@@ -51,10 +53,13 @@ export class AuthController {
   }
 
   @Post('register')
+  @UseGuards(RateLimitGuard)
+  @RateLimit({ scope: 'ip', bucket: 'auth' })
   @ApiOperation({ summary: 'Register a new user account and issue initial JWT pair' })
   @ApiResponse({ status: 201, description: 'User registered and token pair issued' })
   @ApiResponse({ status: 400, description: 'Validation error', type: ProblemDetailsDto })
   @ApiResponse({ status: 409, description: 'Email already registered', type: ProblemDetailsDto })
+  @ApiResponse({ status: 429, description: 'Rate limit exceeded', type: ProblemDetailsDto })
   async register(
     @Body() dto: RegisterDto,
     @Res({ passthrough: true }) res: Response,
@@ -65,10 +70,13 @@ export class AuthController {
   }
 
   @Post('login')
+  @UseGuards(RateLimitGuard)
+  @RateLimit({ scope: 'ip', bucket: 'auth' })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Authenticate user credentials and issue Access/Refresh JWTs' })
   @ApiOkResponse({ description: 'Authenticated token pair and user profile' })
   @ApiResponse({ status: 401, description: 'Invalid email or password', type: ProblemDetailsDto })
+  @ApiResponse({ status: 429, description: 'Rate limit exceeded', type: ProblemDetailsDto })
   async login(
     @Body() dto: LoginDto,
     @Res({ passthrough: true }) res: Response,

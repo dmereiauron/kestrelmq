@@ -14,6 +14,9 @@ async function bootstrap(): Promise<void> {
   });
 
   const configService = app.get<ConfigService<EnvConfig, true>>(ConfigService);
+  if (configService.get('TRUST_PROXY', { infer: true })) {
+    app.set('trust proxy', 1);
+  }
   const rawCorsOrigins = configService.get('CORS_ORIGINS', { infer: true });
   const corsOrigins = rawCorsOrigins
     .split(',')
