@@ -47,6 +47,14 @@ export const envSchema = z
     JWT_REFRESH_TTL_SEC: z.coerce.number().int().positive().default(604800),
     RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
     RATE_LIMIT_MAX: z.coerce.number().int().positive().default(3_000),
+    /** Per-IP sliding-window rate limit for public auth endpoints (`POST /v1/auth/register`, `/login`). */
+    AUTH_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
+    AUTH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(20),
+    /** Per-IP sliding-window rate limit for public inbound webhook receiver (`POST /v1/inbound/:sourceSlug`). */
+    INBOUND_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
+    INBOUND_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(600),
+    /** Enable Express `trust proxy` (1 hop) so `req.ip` resolves client IP from `X-Forwarded-For`. */
+    TRUST_PROXY: z.stringbool().default(false),
     /** Maximum BullMQ `deliveries` waiting job count before ingestion rejects with 503 backpressure. */
     MAX_QUEUE_WAITING_JOBS: z.coerce.number().int().positive().default(50_000),
     /** Retention (days) for terminal deliveries and their attempt audit trail. */

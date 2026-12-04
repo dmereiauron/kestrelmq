@@ -6,9 +6,12 @@ import {
   Post,
   type RawBodyRequest,
   Req,
+  UseGuards,
 } from '@nestjs/common';
 import { ApiBody, ApiHeader, ApiOkResponse, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { Public } from '../../common/decorators/public.decorator.js';
+import { RateLimit } from '../../common/decorators/rate-limit.decorator.js';
+import { RateLimitGuard } from '../../common/guards/rate-limit.guard.js';
 import type { AuthenticatedRequest } from '../../common/interfaces/authenticated-request.interface.js';
 import { ProblemDetailsDto } from '../../common/swagger/problem-details.dto.js';
 import {
@@ -28,6 +31,8 @@ export class InboundGatewayController {
 
   @Post(':sourceSlug')
   @Public()
+  @UseGuards(RateLimitGuard)
+  @RateLimit({ scope: 'ip', bucket: 'inbound' })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Public inbound webhook receiver with constant-time rawBody HMAC verification',
@@ -65,6 +70,7 @@ export class InboundGatewayController {
     type: ProblemDetailsDto,
   })
   @ApiResponse({ status: 404, description: 'Inbound source slug not found', type: ProblemDetailsDto })
+  @ApiResponse({ status: 429, description: 'Rate limit exceeded', type: ProblemDetailsDto })
   @ApiResponse({
     status: 503,
     description: 'Global delivery queue backpressure active (Retry-After: 5)',
