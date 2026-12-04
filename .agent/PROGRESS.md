@@ -190,3 +190,4 @@ This section is updated by the AI Agent after every successful execution session
 
 - 2026-12-03 `feat/echo-sandbox-mcp-audit`: Echo Sandbox `ALL /v1/sandbox/sink/:workspaceId[/:mode]` with `signatureValid`, per-workspace SSRF exemption, MCP `routing-rules`/`integrations` resources, `triggeredBy` audit field (migration `20261203120000_add_triggered_by`), signed request kept per attempt.
 - 2026-12-04 `feat/KAN-4-idempotent-usage-batch-id`: usage batches persist in Redis `usage:inflight` and are replayed with the same `batchId` until HTTP 200/201; no API or schema changes.
+- 2026-12-04 `feat/KAN-6-ci-python-sdk-pytest`: CI runs Python SDK pytest (3.10, 3.13) in a `python-sdk` job that also gates `publish-sdk`; native postgres/redis services unchanged.
