@@ -87,9 +87,36 @@ jobs:
       - name: Verify Docker image build
         run: docker build -t kestrelmq:ci .
 
+  python-sdk:
+    name: Python SDK Tests (${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.10', '3.13']
+    defaults:
+      run:
+        working-directory: packages/python-sdk
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install SDK with test dependencies
+        run: python -m pip install -e '.[test]'
+
+      - name: Run pytest
+        run: pytest
+
   publish-sdk:
     name: Publish @kestrelmq/sdk to npm
-    needs: ci
+    needs: [ci, python-sdk]
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
