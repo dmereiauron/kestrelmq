@@ -104,6 +104,8 @@ function createHarness(options?: {
     integrationId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
     templateId: null,
     targetOverride: null,
+    condition: null,
+    payloadTransform: null,
     isActive: true,
     createdAt: new Date('2026-11-01T00:00:00.000Z'),
     integration: {
@@ -292,5 +294,53 @@ describe('BulkEventsService', () => {
     );
     expect(transaction).not.toHaveBeenCalled();
     expect(addBulk).not.toHaveBeenCalled();
+  });
+
+  it('evaluates rule.condition per CSV row and skips Delivery + BullMQ enqueue for non-matching or missing-field rows', async () => {
+    const filteredRule: MatchedRoutingRuleRecord = {
+      id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+      workspaceId: WORKSPACE_ID,
+      eventName: 'order.paid',
+      integrationId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      templateId: null,
+      targetOverride: null,
+      condition: { '<': [{ var: 'payload.amount' }, 500] },
+      payloadTransform: null,
+      isActive: true,
+      createdAt: new Date('2026-11-01T00:00:00.000Z'),
+      integration: {
+        id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+        channel: IntegrationChannel.WEBHOOK,
+        provider: IntegrationProvider.CUSTOM_WEBHOOK,
+        isActive: true,
+      },
+      template: null,
+    };
+
+    const { service, eventCreateMany, deliveryCreateMany, addBulk } = createHarness({
+      matchingRules: [filteredRule],
+    });
+
+    const csv = [
+      'event_name,recipient,payload,idempotency_key,deliver_at',
+      'order.paid,{},"{""orderId"":""ord_120"",""amount"":120}",bulk-1,',
+      'order.paid,{},"{""orderId"":""ord_900"",""amount"":900}",bulk-2,',
+      'order.paid,{},"{""orderId"":""ord_missing""}",bulk-3,',
+    ].join('\n');
+
+    const result = await service.ingestMultipartStream(WORKSPACE_ID, buildMultipartRequest(csv));
+
+    expect(result).toEqual({
+      totalRows: 3,
+      importedEvents: 3,
+      createdDeliveries: 1,
+      skippedDuplicates: 0,
+      failedRows: 0,
+      errors: [],
+    });
+    expect(eventCreateMany).toHaveBeenCalledTimes(1);
+    expect(deliveryCreateMany).toHaveBeenCalledTimes(1);
+    expect(addBulk).toHaveBeenCalledTimes(1);
+    expect(addBulk.mock.calls[0]?.[0]).toHaveLength(1);
   });
 });

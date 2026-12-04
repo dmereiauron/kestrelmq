@@ -4,6 +4,7 @@ import { validate } from 'class-validator';
 import { randomUUID } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PrismaService } from '../../common/prisma/prisma.service.js';
+import { Prisma } from '../../generated/prisma/client.js';
 import { IntegrationChannel, IntegrationProvider } from '../../generated/prisma/enums.js';
 import { CreateRuleDto } from './dto/create-rule.dto.js';
 import { UpdateRuleDto } from './dto/update-rule.dto.js';
@@ -157,6 +158,8 @@ describe('RulesService & RulesController', () => {
         integrationId: randomUUID(),
         templateId: null,
         targetOverride: null,
+        condition: null,
+        payloadTransform: null,
         isActive: true,
         createdAt: now,
         integration: {
@@ -307,9 +310,126 @@ describe('RulesService & RulesController', () => {
       await validate(
         plainToInstance(UpdateRuleDto, {
           templateId: null,
+          condition: null,
+          payloadTransform: null,
           isActive: false,
         }),
       ),
     ).toHaveLength(0);
+
+    expect(
+      await validate(
+        plainToInstance(CreateRuleDto, {
+          eventName: 'order.paid',
+          integrationId: randomUUID(),
+          condition: { '>=': [{ var: 'payload.amount' }, 500] },
+          payloadTransform: '{"text":"Order {{payload.orderId}}"}',
+        }),
+      ),
+    ).toHaveLength(0);
+
+    expect(
+      await validate(
+        plainToInstance(CreateRuleDto, {
+          eventName: 'order.paid',
+          integrationId: randomUUID(),
+          payloadTransform: 'x'.repeat(32_769),
+        }),
+      ),
+    ).not.toHaveLength(0);
+  });
+
+  it('validates, persists, updates, and clears JsonLogic conditions and Handlebars payloadTransforms', async () => {
+    const workspaceId = randomUUID();
+    const integrationId = randomUUID();
+    const ruleId = randomUUID();
+    const now = new Date();
+
+    // Invalid JsonLogic operator -> 400
+    integrationFindFirstMock.mockResolvedValueOnce({
+      id: integrationId,
+      channel: IntegrationChannel.WEBHOOK,
+    });
+    await expect(
+      controller.createRule(workspaceId, {
+        eventName: 'order.paid',
+        integrationId,
+        condition: { log: ['bad'] },
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    // Malformed Handlebars in payloadTransform -> 400
+    integrationFindFirstMock.mockResolvedValueOnce({
+      id: integrationId,
+      channel: IntegrationChannel.WEBHOOK,
+    });
+    await expect(
+      controller.createRule(workspaceId, {
+        eventName: 'order.paid',
+        integrationId,
+        payloadTransform: '{"text":"{{#if payload.vip}}unclosed"}',
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    // Malformed static JSON in WEBHOOK payloadTransform -> 400
+    integrationFindFirstMock.mockResolvedValueOnce({
+      id: integrationId,
+      channel: IntegrationChannel.WEBHOOK,
+    });
+    await expect(
+      controller.createRule(workspaceId, {
+        eventName: 'order.paid',
+        integrationId,
+        payloadTransform: '{"broken": }',
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    // Valid rule with condition + payloadTransform
+    const condition = { '>=': [{ var: 'payload.amount' }, 500] };
+    const payloadTransform =
+      '{"text":"Order {{payload.orderId}} settled for ${{default payload.amount 0}}"}';
+    integrationFindFirstMock.mockResolvedValueOnce({
+      id: integrationId,
+      channel: IntegrationChannel.WEBHOOK,
+    });
+    ruleCreateMock.mockImplementationOnce(async ({ data }: { data: Record<string, unknown> }) => ({
+      id: ruleId,
+      ...data,
+      createdAt: now,
+    }));
+
+    const created = await controller.createRule(workspaceId, {
+      eventName: 'order.paid',
+      integrationId,
+      condition,
+      payloadTransform: `  ${payloadTransform}  `,
+    });
+    expect(created.condition).toEqual(condition);
+    expect(created.payloadTransform).toBe(payloadTransform);
+
+    // PATCH clearing condition (null -> Prisma.DbNull) and payloadTransform (null)
+    ruleFindFirstMock.mockResolvedValueOnce({
+      id: ruleId,
+      integration: { channel: IntegrationChannel.WEBHOOK },
+    });
+    ruleUpdateMock.mockImplementationOnce(async ({ data }: { data: Record<string, unknown> }) => ({
+      ...created,
+      condition: data['condition'] === Prisma.DbNull ? null : data['condition'],
+      payloadTransform: data['payloadTransform'],
+    }));
+
+    const cleared = await controller.updateRule(workspaceId, ruleId, {
+      condition: null,
+      payloadTransform: null,
+    });
+    expect(ruleUpdateMock).toHaveBeenCalledWith({
+      where: { id: ruleId },
+      data: {
+        condition: Prisma.DbNull,
+        payloadTransform: null,
+      },
+    });
+    expect(cleared.condition).toBeNull();
+    expect(cleared.payloadTransform).toBeNull();
   });
 });

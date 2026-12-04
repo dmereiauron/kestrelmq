@@ -504,6 +504,7 @@ export class DeliveryProcessor extends WorkerHost {
       readonly event: { readonly id: string; readonly eventName: string };
       readonly routingRule: {
         readonly targetOverride: string | null;
+        readonly payloadTransform?: string | null;
         readonly template: {
           readonly subjectTemplate: string | null;
           readonly bodyTemplate: string;
@@ -578,7 +579,13 @@ export class DeliveryProcessor extends WorkerHost {
     const content = this.#templatesService.resolveContent({
       channel: integration.channel,
       template: delivery.routingRule?.template ?? null,
+      payloadTransform: delivery.routingRule?.payloadTransform ?? null,
       payload: payloadObj,
+      recipient: recipientObj,
+      eventMetadata: {
+        eventId: delivery.event.id,
+        eventName: delivery.event.eventName,
+      },
     });
 
     const target = this.#rulesService.resolveRecipientTarget({

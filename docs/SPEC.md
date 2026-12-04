@@ -44,8 +44,8 @@
    - **WARN:** Enqueues the event even on schema mismatch, but records validation warnings in `schema_warnings` for UI highlighting.
    - **STRICT:** Immediately rejects invalid payloads with `400 Bad Request` and detailed Ajv validation errors (releasing any in-flight idempotency lock).
 6. Persists the record into `events` within a single PostgreSQL transaction.
-7. Queries all active `routing_rules` matching `workspaceId` and `event_name` (e.g., `order.paid` or wildcard `*`).
-8. For each matching rule, creates a `deliveries` record (`PENDING` or `SCHEDULED`) and enqueues a job in BullMQ (with `delay` if `deliverAt` is set). If `recipient` is omitted in the event envelope, target fields (`email`, `telegramChatId`, `webhookUrl`) are resolved dynamically from nested `payload` properties via `getByPath`.
+7. Queries all active `routing_rules` matching `workspaceId` and `event_name` (e.g., `order.paid`, prefix wildcard `order.*`, or wildcard `*`) and evaluates each rule's optional JsonLogic `condition` AST against `{ event, payload, recipient }` (guarding `<`, `<=`, `>`, `>=` so missing/`null` fields evaluate to `false`).
+8. For each rule passing both `event_name` and `condition`, creates a `deliveries` record (`PENDING` or `SCHEDULED`) and enqueues a job in BullMQ (with `delay` if `deliverAt` is set). Rules failing `condition` skip `deliveries` creation and BullMQ dispatch cleanly. If `recipient` is omitted in the event envelope, target fields (`email`, `telegramChatId`, `webhookUrl`) are resolved dynamically from nested `payload` properties via `getByPath`.
 9. API responds with `202 Accepted`, returning `eventId` and created `deliveryIds`.
 
 ### 3.3. Delivery Lifecycle & Failure Handling (Delivery & Retry Flow)
@@ -54,8 +54,9 @@
 3. Decrypts provider credentials (e.g., Mailgun `apiKey` and `domain`) in memory using `ENCRYPTION_MASTER_KEY`.
 4. Selects the appropriate adapter via `ProviderFactory` (Strategy pattern).
 5. **Content Resolution Priority:**
-   - **When `template_id` is present on `routing_rule`:** Compiles `subject_template` and `body_template` via `TemplatesService` (Handlebars) using variables from `event.payload`.
-   - **When `template_id` is `null` (BYOT — Bring Your Own Template mode, e.g., client-rendered React Email or MJML):** Reads pre-rendered fields directly from `event.payload` (`payload.subject`, `payload.html`, `payload.text` for Email; `payload.text` or serialized JSON for Telegram/Webhook). If neither a template nor raw content (`html` / `text`) is provided for Email/Telegram channels, the delivery fails immediately with a fatal validation error.
+   - **When `payload_transform` is present on `routing_rule`:** Compiles the inline `payload_transform` Handlebars/JSON template (with `subject_template` inherited from `template` if also attached) using the unified context (`{{payload.*}}`, `{{recipient.*}}`, `{{event}}`, `{{eventId}}`, plus top-level `payload` keys) and built-in `{{default ...}}` / `{{coalesce ...}}` / `{{json ...}}` helpers. For `WEBHOOK` integrations (including Slack Incoming Webhooks and Telegram Bot API webhooks), strings are JSON-escaped safely without HTML entities, missing unquoted JSON value slots coerce to `null`, and final JSON output is verified via `JSON.parse`.
+   - **Else when `template_id` is present on `routing_rule`:** Compiles `subject_template` and `body_template` via `TemplatesService` (Handlebars) using the unified variable context.
+   - **When both `payload_transform` and `template_id` are `null` (BYOT — Bring Your Own Template mode, e.g., client-rendered React Email or MJML):** Reads pre-rendered fields directly from `event.payload` (`payload.subject`, `payload.html`, `payload.text` for Email; `payload.text` or serialized JSON for Telegram/Webhook). If neither a template/transform nor raw content (`html` / `text`) is provided for Email/Telegram channels, the delivery fails immediately with a fatal validation error.
 6. Executes the external provider request with a strict timeout (default 10s).
 7. Appends a detailed audit record to `delivery_attempts` (attempt number, HTTP status, response body or error message, duration in ms).
 8. **Outcome Handling:**
@@ -173,6 +174,8 @@ The Rust CLI (`packages/cli`) opens a WebSocket to `/v1/tunnel`, authenticating 
    - `integration_id` (FK -> `integrations.id`, ON DELETE CASCADE)
    - `template_id` (FK -> `templates.id`, NULLABLE, ON DELETE SET NULL)
    - `target_override` (VARCHAR, NULLABLE)
+   - `condition` (JSONB, NULLABLE) — optional JsonLogic AST content filter evaluated at ingestion
+   - `payload_transform` (TEXT, NULLABLE) — optional inline Handlebars / JSON outbound payload transformation template
    - `is_active` (BOOLEAN, DEFAULT true)
    - `created_at` (TIMESTAMP)
    - *Composite Index:* `(workspace_id, event_name, is_active)`
@@ -346,6 +349,8 @@ The Rust CLI (`packages/cli`) opens a WebSocket to `/v1/tunnel`, authenticating 
 ### 7.4. MCP Resources (`@Resource`)
 1. **`kestrelmq://schemas`** — Exposes registered workspace event names, validation modes (`DISABLED`, `WARN`, `STRICT`), extracted dot-path variables, and JSON Schemas via `EventSchemasService.listSchemas` so AI agents can inspect payload contracts before invoking `send_event`.
 2. **`kestrelmq://templates`** — Exposes available workspace notification templates and associated routing channels via `TemplatesService` so AI agents can discover template structure and variable placeholders.
+3. **`kestrelmq://routing-rules`** — Exposes workspace routing rules with origin-redacted URL targets and boolean `hasCondition` / `hasPayloadTransform` metadata flags (never exposing raw `payloadTransform` template text).
+4. **`kestrelmq://integrations`** — Exposes workspace outbound integration metadata without credentials or signing secrets.
 
 ---
 

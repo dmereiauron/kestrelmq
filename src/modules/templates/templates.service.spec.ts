@@ -279,6 +279,82 @@ describe('TemplatesService & TemplatesController', () => {
     });
   });
 
+  it('applies inline payloadTransform with JSON-safe escaping, unified variables, default/json helpers, and missing-field null slot fallbacks', () => {
+    // 1. Slack Incoming Webhook Block Kit JSON with quotes, backslashes, newlines, ampersands, missing optional fields, and {{json ...}}
+    const slackResolved = service.resolveContent({
+      channel: IntegrationChannel.WEBHOOK,
+      template: {
+        subjectTemplate: null,
+        bodyTemplate: '{"legacy":true}',
+      },
+      payloadTransform: `{
+        "text": "Order {{payload.orderId}} ({{event}}) by {{default payload.customer.name 'Guest'}}",
+        "EventId": "{{eventId}}",
+        "recipientChannel": "{{default recipient.slackChannel '#billing'}}",
+        "amount": {{payload.amount}},
+        "discount": {{payload.discount}},
+        "note": "{{payload.note}}",
+        "colonCommaInsideString": "ratio: , and brace: }",
+        "tags": {{{json payload.tags}}}
+      }`,
+      payload: {
+        orderId: 'ORD-900',
+        customer: { name: '' },
+        amount: 750.5,
+        note: 'VIP "Gold" & Co.\nLine 2 \\ backslash',
+        tags: ['vip', 'eu'],
+      },
+      recipient: {},
+      eventMetadata: {
+        eventId: 'evt_123',
+        eventName: 'order.paid',
+      },
+    });
+
+    const parsedSlack = JSON.parse(slackResolved.body) as Record<string, unknown>;
+    expect(parsedSlack).toEqual({
+      text: 'Order ORD-900 (order.paid) by Guest',
+      EventId: 'evt_123',
+      recipientChannel: '#billing',
+      amount: 750.5,
+      discount: null,
+      note: 'VIP "Gold" & Co.\nLine 2 \\ backslash',
+      colonCommaInsideString: 'ratio: , and brace: }',
+      tags: ['vip', 'eu'],
+    });
+    expect(slackResolved.body).not.toContain('&quot;');
+    expect(slackResolved.body).not.toContain('&amp;');
+
+    // 2. Telegram Bot HTML inline payloadTransform without standalone templateId (HTML-escapes untrusted values)
+    const telegramResolved = service.resolveContent({
+      channel: IntegrationChannel.TELEGRAM,
+      template: null,
+      payloadTransform:
+        '<b>[{{event}}]</b> Order <code>{{payload.orderId}}</code> — {{default payload.customer.name "Anonymous"}}',
+      payload: {
+        orderId: 'ORD-901',
+        customer: { name: '<script>alert(1)</script>' },
+      },
+      eventMetadata: {
+        eventId: 'evt_124',
+        eventName: 'order.paid',
+      },
+    });
+    expect(telegramResolved.text).toBe(
+      '<b>[order.paid]</b> Order <code>ORD-901</code> — &lt;script&gt;alert(1)&lt;/script&gt;',
+    );
+
+    // 3. Invalid rendered JSON in WEBHOOK payloadTransform throws fatal TemplateResolutionError
+    expect(() =>
+      service.resolveContent({
+        channel: IntegrationChannel.WEBHOOK,
+        template: null,
+        payloadTransform: '{"amount": unquoted_{{payload.orderId}} }',
+        payload: { orderId: 'bad' },
+      }),
+    ).toThrow(TemplateResolutionError);
+  });
+
   it('validates CreateTemplateDto and UpdateTemplateDto constraints', async () => {
     expect(
       await validate(

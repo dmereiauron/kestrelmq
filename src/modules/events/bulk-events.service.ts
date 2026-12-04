@@ -29,6 +29,7 @@ import {
   type MatchedRoutingRuleRecord,
   RulesService,
 } from '../rules/rules.service.js';
+import { toJsonLogicCondition } from '../rules/utils/json-logic.util.js';
 import { EventSchemasService } from '../schemas/event-schemas.service.js';
 import {
   CsvHeaderValidationError,
@@ -524,6 +525,7 @@ export class BulkEventsService {
       channel: rule.integration.channel,
       targetOverride: rule.targetOverride,
       isActive: rule.isActive,
+      condition: toJsonLogicCondition(rule.condition),
       record: rule,
     }));
     cache.set(eventName, mapped);
