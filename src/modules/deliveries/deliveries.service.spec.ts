@@ -1,4 +1,4 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Logger, NotFoundException } from '@nestjs/common';
 import type { Queue } from 'bullmq';
 import { describe, expect, it, vi } from 'vitest';
 import type { PrismaService } from '../../common/prisma/prisma.service.js';
@@ -259,9 +259,10 @@ describe('DeliveriesService & cursor utilities', () => {
     expect(res.nextRetryAt).toBeNull();
     expect(res.jobId).toBe(deliveryId);
     expect(update).toHaveBeenCalledWith({
-      where: { id: deliveryId },
+      where: { id: deliveryId, workspaceId: WORKSPACE_ID },
       data: {
         status: DeliveryStatus.PENDING,
+        bulkReplayPending: false,
         nextRetryAt: null,
         triggeredBy: 'api',
       },
@@ -388,5 +389,28 @@ describe('Delivery search SQL', () => {
     expect(sql.text).toContain('(e.id = $');
     expect(findMany.mock.calls[0]?.[0].orderBy).toEqual([{ createdAt: 'desc' }, { id: 'desc' }]);
     expect(findMany.mock.calls[0]?.[0].include.event.select).not.toHaveProperty('idempotencyKey');
+  });
+});
+
+it('rejects reversed replay windows and scopes a wildcard claim to failed workspace deliveries', async () => {
+  const updateMany = vi.fn().mockResolvedValue({ count: 2 });
+  const service = new DeliveriesService({
+    workspace: { findUniqueOrThrow: async () => ({ isSuspended: false }) },
+    delivery: { updateMany },
+  } as unknown as PrismaService, {} as Queue);
+  await expect(service.replayFailed(WORKSPACE_ID, { from: '2026-05-02', to: '2026-05-01' }, 'api'))
+    .rejects.toThrow(BadRequestException);
+  expect(updateMany).not.toHaveBeenCalled();
+  const audit = vi.spyOn(Logger, 'log');
+  await expect(service.replayFailed(WORKSPACE_ID, { eventName: 'order.*' }, 'dashboard'))
+    .resolves.toEqual({ accepted: 2 });
+  expect(audit).toHaveBeenCalledWith({
+    audit: 'delivery.bulk_replay', workspaceId: WORKSPACE_ID, triggeredBy: 'dashboard', accepted: 2,
+  }, 'DeliveriesService');
+  audit.mockRestore();
+  expect(updateMany).toHaveBeenCalledWith({
+    where: { workspaceId: WORKSPACE_ID, status: 'FAILED', createdAt: {},
+      event: { workspaceId: WORKSPACE_ID, eventName: { startsWith: 'order.' } } },
+    data: { status: 'PENDING', triggeredBy: 'dashboard', nextRetryAt: null, bulkReplayPending: true },
   });
 });

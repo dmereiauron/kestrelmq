@@ -1,3 +1,4 @@
+import { RedisService } from '../../common/redis/redis.service.js';
 import { InjectQueue, Processor, WorkerHost } from '@nestjs/bullmq';
 import { Logger, type OnModuleInit } from '@nestjs/common';
 import type { Job, Queue } from 'bullmq';
@@ -13,6 +14,9 @@ import {
   type OutboxSweepJobPayload,
 } from '../../common/queue/queue.constants.js';
 import { DeliveryStatus, EventDirection } from '../../generated/prisma/enums.js';
+
+const BULK_REPLAY = 'dispatch-bulk-replay';
+const BULK_LIMIT = 10;
 
 export const OUTBOX_SWEEPER_SCHEDULER_ID = 'outbox-sweeper-cron' as const;
 export const OUTBOX_SWEEP_INTERVAL_MS = 60_000;
@@ -45,6 +49,7 @@ export class OutboxSweeperProcessor extends WorkerHost implements OnModuleInit {
     @InjectQueue(OUTBOX_SWEEPER_QUEUE)
     sweeperQueue: Queue<OutboxSweepJobPayload, OutboxSweepResult, string>,
     @InjectQueue(DELIVERIES_QUEUE) deliveriesQueue: Queue<DeliveryJobPayload, unknown, string>,
+    private readonly redis: RedisService,
   ) {
     super();
     this.#prismaService = prismaService;
@@ -53,6 +58,9 @@ export class OutboxSweeperProcessor extends WorkerHost implements OnModuleInit {
   }
 
   async onModuleInit(): Promise<void> {
+    await this.#sweeperQueue.upsertJobScheduler(BULK_REPLAY, { every: 1000 }, {
+      name: BULK_REPLAY, data: {},
+    });
     await this.#sweeperQueue.upsertJobScheduler(
       OUTBOX_SWEEPER_SCHEDULER_ID,
       { every: OUTBOX_SWEEP_INTERVAL_MS },
@@ -66,12 +74,16 @@ export class OutboxSweeperProcessor extends WorkerHost implements OnModuleInit {
   override async process(
     job: Job<OutboxSweepJobPayload, OutboxSweepResult, string>,
   ): Promise<OutboxSweepResult> {
+    const bulk = job.name === BULK_REPLAY;
     const nowMs = job.data?.nowMs ?? Date.now();
     const batchSize = Math.max(1, job.data?.batchSize ?? OUTBOX_SWEEP_BATCH_SIZE);
     const cutoff = new Date(nowMs - OUTBOX_STALE_AFTER_MS);
 
     const stale = await this.#prismaService.delivery.findMany({
-      where: {
+      where: bulk ? {
+        status: DeliveryStatus.PENDING, bulkReplayPending: true,
+      } : {
+        NOT: { status: DeliveryStatus.PENDING, bulkReplayPending: true },
         updatedAt: { lt: cutoff },
         OR: [
           { status: DeliveryStatus.PENDING },
@@ -93,12 +105,13 @@ export class OutboxSweeperProcessor extends WorkerHost implements OnModuleInit {
         status: true,
         workspaceId: true,
         eventId: true,
+        updatedAt: true,
         attemptCount: true,
         maxAttempts: true,
         event: { select: { direction: true } },
       },
-      orderBy: { updatedAt: 'asc' },
-      take: batchSize,
+      orderBy: bulk ? [{ updatedAt: 'asc' }, { id: 'asc' }] : { updatedAt: 'asc' },
+      take: bulk ? BULK_LIMIT : batchSize,
     });
 
     const orphaned: typeof stale = [];
@@ -126,7 +139,7 @@ export class OutboxSweeperProcessor extends WorkerHost implements OnModuleInit {
     }
 
     // Rotate rows that are merely backlogged to the end, so they cannot starve orphaned ones.
-    if (queued.length > 0) {
+    if (!bulk && queued.length > 0) {
       await this.#prismaService.delivery.updateMany({
         where: { id: { in: queued }, status: { in: [...CLAIMABLE_STATUSES] } },
         data: { updatedAt: new Date(nowMs) },
@@ -137,6 +150,10 @@ export class OutboxSweeperProcessor extends WorkerHost implements OnModuleInit {
       return { scanned: stale.length, requeued: 0 };
     }
 
+    // Reserve one global batch immediately before enqueue, after queue state checks.
+    if (bulk && !(await this.redis.setNxEx('kmq:bulk-replay:dispatch', 1, '1'))) {
+      return { scanned: stale.length, requeued: 0 };
+    }
     await this.#deliveriesQueue.addBulk(
       orphaned.map((delivery) => ({
         name:
@@ -152,7 +169,7 @@ export class OutboxSweeperProcessor extends WorkerHost implements OnModuleInit {
           jobId: delivery.id,
           // `attempts` is compared with the cumulative attempt number; replays get a fresh budget.
           attempts:
-            delivery.attemptCount < delivery.maxAttempts
+            !bulk && delivery.attemptCount < delivery.maxAttempts
               ? delivery.maxAttempts
               : delivery.attemptCount + delivery.maxAttempts,
           backoff: { type: KESTREL_BACKOFF_TYPE },
@@ -160,6 +177,15 @@ export class OutboxSweeperProcessor extends WorkerHost implements OnModuleInit {
       })),
     );
 
+    if (bulk) {
+      for (const { id, workspaceId, updatedAt } of orphaned) {
+        await this.#prismaService.delivery.updateMany({
+          where: { id, workspaceId, updatedAt, bulkReplayPending: true, status: DeliveryStatus.PENDING },
+          data: { bulkReplayPending: false },
+        });
+      }
+      return { scanned: stale.length, requeued: orphaned.length };
+    }
     this.#logger.warn(`Outbox sweeper re-submitted ${orphaned.length} stranded deliveries`);
     return { scanned: stale.length, requeued: orphaned.length };
   }

@@ -392,3 +392,7 @@ Migration `20261204220000_event_payload_search_gin` adds `events_payload_search_
 Dashboard Search and Cmd/Ctrl+K use scoped SDK queries and `?deliveryId=<UUID>` links to the existing inspector. Rollout order: Core migration/API, publish SDK 0.3.0 through the existing manual release workflow, then merge/deploy Web. The implementation worker does not publish SDKs or deploy production.
 
 Policy clarification verified against Core: `ApiKeyGuard` and delivery reads do not check suspension. Ingestion suspension still returns 402; JWT and API-key search reads preserve existing behavior. This corrects the feature spec assumption about API-key delivery read suspension.
+
+## KAN-10 Bulk replay
+
+POST /v1/deliveries/replay-failed uses replay authorization and optional eventName (exact or trailing star), from and to (inclusive ISO creation times). Returns 202 with accepted count. deliveries.bulk_replay_pending (boolean default false, partial index on updated_at and id for flagged pending rows) marks durable work for the global 10 per second outbox dispatcher. Audit records include workspaceId, triggeredBy and count.

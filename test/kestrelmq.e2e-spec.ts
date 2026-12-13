@@ -2003,6 +2003,38 @@ describe('KestrelMQ End-to-End Integration Suite (Testcontainers)', () => {
     expect(clearedRule.body.condition).toBeNull();
     expect(clearedRule.body.payloadTransform).toBeNull();
   });
+  it('KAN-10: replay respects workspace, creation window and event prefix', async () => {
+    const service = env.app.get(DeliveriesService);
+    const seed = async () => {
+      const workspace = await env.prisma.workspace.create({ data: {
+        name: 'Replay', slug: randomUUID(), webhookSigningSecret: randomBytes(32).toString('hex'),
+      } });
+      const workspaceId = workspace.id;
+      const event = await env.prisma.event.create({ data: {
+        workspaceId, eventName: 'order.paid', recipient: {}, payload: {},
+      } });
+      return env.prisma.delivery.create({ data: { workspaceId, eventId: event.id, status: 'FAILED' } });
+    };
+    const row = await seed();
+    const other = await seed();
+    const viewer = await httpJson<AuthTokenResponse>(env.apiBaseUrl, '/v1/auth/register', {
+      method: 'POST', json: { email: `replay-${randomUUID()}@example.com`, password: randomBytes(20).toString('hex') + 'Aa1!', fullName: 'Viewer' },
+    });
+    await env.prisma.workspaceMember.create({ data: { workspaceId: row.workspaceId, userId: viewer.body.user.id, role: 'VIEWER' } });
+    expect((await httpJson(env.apiBaseUrl, '/v1/deliveries/replay-failed', {
+      method: 'POST', workspaceId: row.workspaceId, token: viewer.body.accessToken, json: {},
+    })).status).toBe(403);
+    const replay = (eventName: string, from = row.createdAt.toISOString()) =>
+      service.replayFailed(row.workspaceId, { eventName, from }, 'dashboard');
+    expect(await replay('other.*')).toEqual({ accepted: 0 });
+    expect(await replay('order.*', '2099-01-01')).toEqual({ accepted: 0 });
+    expect(await replay('order.*')).toEqual({ accepted: 1 });
+    expect(await env.prisma.delivery.findFirst({ where: { id: row.id, workspaceId: row.workspaceId } }))
+      .toMatchObject({ triggeredBy: 'dashboard' });
+    expect(await env.prisma.delivery.findFirst({ where: { id: other.id, workspaceId: other.workspaceId } }))
+      .toMatchObject({ status: 'FAILED' });
+  });
+
   it('KAN-11: PostgreSQL search branches, literal terms, keyset pages, roles and tenant isolation', async () => {
     const dynamicPassword = `${randomBytes(20).toString('hex')}Aa1!`;
     const ws = await env.prisma.workspace.create({ data: { name: 'Search', slug: `search-${randomUUID()}`, webhookSigningSecret: randomBytes(32).toString('hex') } });
