@@ -1,5 +1,6 @@
+import type { ReplayFailedDto } from './dto/replay-failed.dto.js';
 import { InjectQueue } from '@nestjs/bullmq';
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, HttpException, Logger, Injectable, NotFoundException } from '@nestjs/common';
 import type { Queue } from 'bullmq';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import {
@@ -201,6 +202,7 @@ export class DeliveriesService {
       },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: effectiveLimit + 1,
+      omit: { bulkReplayPending: true },
       include: {
         event: {
           select: {
@@ -331,6 +333,35 @@ export class DeliveriesService {
     };
   }
 
+  async replayFailed(workspaceId: string, filters: ReplayFailedDto, triggeredBy: TriggerSource) {
+    const from = filters.from ? new Date(filters.from) : undefined;
+    const to = filters.to ? new Date(filters.to) : undefined;
+    if ((from && !Number.isFinite(+from)) || (to && !Number.isFinite(+to)) || (from && to && from > to)) {
+      throw new BadRequestException('Invalid replay time window');
+    }
+    const workspace = await this.#prismaService.workspace.findUniqueOrThrow({
+      where: { id: workspaceId }, select: { isSuspended: true },
+    });
+    if (workspace.isSuspended) {
+      throw new HttpException({ code: 'WORKSPACE_SUSPENDED', message: 'Workspace suspended' }, 402);
+    }
+    const pattern = filters.eventName;
+    // Prisma startsWith uses LIKE. Treat underscores as literal event name characters.
+    const eventName = pattern?.endsWith('*')
+      ? { startsWith: pattern.slice(0, -1).replaceAll('_', '\\_') }
+      : pattern;
+    const { count: accepted } = await this.#prismaService.delivery.updateMany({
+      where: {
+        workspaceId, status: DeliveryStatus.FAILED,
+        ...(pattern && { event: { workspaceId, eventName } }),
+        createdAt: { ...(from && { gte: from }), ...(to && { lte: to }) },
+      },
+      data: { status: DeliveryStatus.PENDING, bulkReplayPending: true, nextRetryAt: null, triggeredBy },
+    });
+    Logger.log({ audit: 'delivery.bulk_replay', workspaceId, triggeredBy, accepted }, DeliveriesService.name);
+    return { accepted };
+  }
+
   async replayDelivery(
     workspaceId: string,
     deliveryId: string,
@@ -362,9 +393,10 @@ export class DeliveriesService {
     await this.#removeJobByIdSafely(existing.id);
 
     const updated = await this.#prismaService.delivery.update({
-      where: { id: existing.id },
+      where: { id: existing.id, workspaceId },
       data: {
         status: DeliveryStatus.PENDING,
+        bulkReplayPending: false,
         nextRetryAt: null,
         triggeredBy,
       },

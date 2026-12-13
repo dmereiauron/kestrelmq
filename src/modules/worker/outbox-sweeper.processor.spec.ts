@@ -1,3 +1,4 @@
+import type { RedisService } from '../../common/redis/redis.service.js';
 import type { Job, Queue } from 'bullmq';
 import { describe, expect, it, vi } from 'vitest';
 import type { PrismaService } from '../../common/prisma/prisma.service.js';
@@ -21,14 +22,16 @@ function createHarness(rows: unknown[] = []) {
   const updateMany = vi.fn().mockResolvedValue({ count: 1 });
   const getJob = vi.fn().mockResolvedValue(undefined);
   const upsertJobScheduler = vi.fn().mockResolvedValue({});
+  const setNxEx = vi.fn().mockResolvedValue(true);
   const processor = new OutboxSweeperProcessor(
     { delivery: { findMany, updateMany } } as unknown as PrismaService,
     { upsertJobScheduler } as unknown as Queue,
     { addBulk, getJob } as unknown as Queue,
+    { setNxEx } as unknown as RedisService,
   );
   const run = (data: Record<string, unknown> = { nowMs: NOW_MS }) =>
     processor.process({ data } as unknown as Job);
-  return { processor, findMany, addBulk, updateMany, getJob, upsertJobScheduler, run };
+  return { processor, setNxEx, findMany, addBulk, updateMany, getJob, upsertJobScheduler, run };
 }
 
 describe('OutboxSweeperProcessor', () => {
@@ -156,4 +159,23 @@ describe('OutboxSweeperProcessor', () => {
     });
     expect(addBulk).toHaveBeenCalled();
   });
+});
+
+it('limits bulk dispatch globally and preserves the outbox on contention', async () => {
+  const { processor, findMany, addBulk, setNxEx, updateMany } = createHarness([
+    { id: 'd', workspaceId: 'w', eventId: 'e', event: { direction: 'INBOUND' }, attemptCount: 2, maxAttempts: 5 },
+  ]);
+  const tick = { name: 'dispatch-bulk-replay', data: {} } as unknown as Job;
+  setNxEx.mockResolvedValueOnce(false);
+  await processor.process(tick);
+  expect(addBulk).not.toHaveBeenCalled();
+  expect(updateMany).not.toHaveBeenCalled();
+  await processor.process(tick);
+  expect(setNxEx).toHaveBeenCalledWith('kmq:bulk-replay:dispatch', 1, '1');
+  expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
+    take: 10, where: { status: 'PENDING', bulkReplayPending: true },
+  }));
+  expect(addBulk).toHaveBeenCalledWith([expect.objectContaining({
+    name: 'deliver-inbound', opts: expect.objectContaining({ jobId: 'd', attempts: 7 }),
+  })]);
 });

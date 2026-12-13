@@ -1,4 +1,6 @@
+import { ReplayFailedDto } from './dto/replay-failed.dto.js';
 import {
+  Body,
   Controller,
   Get,
   HttpCode,
@@ -60,6 +62,18 @@ export class DeliveriesController {
     @Param('id', ParseUUIDPipe) deliveryId: string,
   ): Promise<DeliveryDetailResponse> {
     return this.#deliveriesService.getDeliveryById(workspaceId, deliveryId);
+  }
+
+  @Post('replay-failed')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @Roles(WorkspaceRole.OWNER, WorkspaceRole.ADMIN)
+  @ApiOperation({ summary: 'Schedule failed deliveries for rate-limited replay' })
+  replayFailed(
+    @CurrentWorkspaceId() workspaceId: string,
+    @Body() filters: ReplayFailedDto,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    return this.#deliveriesService.replayFailed(workspaceId, filters, resolveRestTriggerSource(request));
   }
 
   @Post(':id/replay')
